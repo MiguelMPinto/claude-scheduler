@@ -9,6 +9,7 @@ function validTask(overrides = {}) {
     name: 'Daily automation',
     projectDir: os.tmpdir(),
     triggerTime: '05:00',
+    model: 'claude-sonnet-4-6',
     days: ['daily'],
     prompt: 'do something',
     ...overrides
@@ -40,9 +41,9 @@ test('validateTaskInput: rejects invalid triggerTime value', () => {
   assert.equal(err, 'TRIGGER TIME must be HH:MM');
 });
 
-test('validateTaskInput: rejects empty days', () => {
+test('validateTaskInput: accepts empty days (one-time execution)', () => {
   const err = validateTaskInput(validTask({ days: [] }));
-  assert.equal(err, 'DAYS must be a non-empty array');
+  assert.equal(err, null);
 });
 
 test('validateTaskInput: rejects invalid day', () => {
@@ -71,14 +72,15 @@ test('validateTaskInput: returns null for valid weekly input', () => {
 });
 
 test('renderRunClaudeBat: contains projectDir', () => {
-  const bat = renderRunClaudeBat('C:\\test\\myproject', 'abc-123');
+  const bat = renderRunClaudeBat('C:\\test\\myproject', 'abc-123', 'claude-sonnet-4-6');
   assert.ok(bat.includes('C:\\test\\myproject'), 'bat must contain projectDir');
 });
 
 test('renderRunClaudeBat: contains claude invocation flags', () => {
-  const bat = renderRunClaudeBat('C:\\test\\myproject', 'abc-123');
+  const bat = renderRunClaudeBat('C:\\test\\myproject', 'abc-123', 'claude-opus-4-7');
   assert.ok(bat.includes('CLAUDE_EXE'), 'bat must resolve claude executable');
   assert.ok(bat.includes('"%CLAUDE_EXE%" -p'), 'bat must invoke claude in print mode');
+  assert.ok(bat.includes('--model claude-opus-4-7'), 'bat must pass --model flag');
   assert.ok(bat.includes('=== PHASE 1: PLAN ==='), 'bat must include phase 1 marker');
   assert.ok(bat.includes('=== PHASE 2: EXECUTE ==='), 'bat must include phase 2 marker');
   assert.ok(bat.includes('--max-turns 20'), 'bat must set phase 1 --max-turns 20');
@@ -88,7 +90,7 @@ test('renderRunClaudeBat: contains claude invocation flags', () => {
 });
 
 test('renderRunClaudeBat: includes taskId in log file path', () => {
-  const bat = renderRunClaudeBat('C:\\test\\myproject', 'task-42');
+  const bat = renderRunClaudeBat('C:\\test\\myproject', 'task-42', 'claude-haiku-4-5-20251001');
   assert.ok(bat.includes('claude-auto-task-42_%STAMP%.log'), 'bat must include taskId in log filename');
 });
 

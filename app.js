@@ -85,6 +85,7 @@ function normalizeTaskInput(body, existing) {
     name: String(body.name ?? existing?.name ?? '').trim(),
     projectDir: String(body.projectDir ?? existing?.projectDir ?? '').trim(),
     triggerTime: String(body.triggerTime ?? existing?.triggerTime ?? '05:00').trim(),
+    model: String(body.model ?? existing?.model ?? 'claude-sonnet-4-6').trim(),
     days: Array.isArray(body.days)
       ? body.days
       : Array.isArray(existing?.days) ? existing.days : ['daily'],
@@ -124,7 +125,7 @@ function deployTask(task, send) {
   fs.writeFileSync(promptPath, task.prompt, 'utf8');
 
   send('Writing task runner...');
-  fs.writeFileSync(batPath, renderRunClaudeBat(task.projectDir, task.id), 'utf8');
+  fs.writeFileSync(batPath, renderRunClaudeBat(task.projectDir, task.id, task.model), 'utf8');
   fs.writeFileSync(vbsPath, renderRunClaudeVbs(batPath), 'utf8');
 
   send('Removing previous Task Scheduler registration...');
@@ -218,7 +219,7 @@ app.post('/api/tasks/:id/run', (req, res) => {
 
     const { batPath, promptPath } = taskFiles(task);
     fs.writeFileSync(promptPath, task.prompt, 'utf8');
-    fs.writeFileSync(batPath, renderRunClaudeBat(task.projectDir, task.id), 'utf8');
+    fs.writeFileSync(batPath, renderRunClaudeBat(task.projectDir, task.id, task.model), 'utf8');
 
     spawn('cmd.exe', ['/c', 'start', `"Claude ${task.name}"`, 'cmd.exe', '/k', `"${batPath}"`], {
       detached: true,

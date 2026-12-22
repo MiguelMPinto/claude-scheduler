@@ -35,12 +35,14 @@ const POWERSHELL_DAYS = {
   sun: 'Sunday'
 };
 
-function validateTaskInput({ name, projectDir, triggerTime, days, prompt }) {
+const ALLOWED_MODELS = ['claude-opus-4-7', 'claude-sonnet-4-6', 'claude-haiku-4-5-20251001'];
+
+function validateTaskInput({ name, projectDir, triggerTime, days, prompt, model }) {
   if (typeof name !== 'string' || !name.trim()) return 'TASK NAME is required';
   if (!projectDir) return 'PROJECT PATH is required';
   if (!fs.existsSync(projectDir)) return `Project dir not found: ${projectDir}`;
   if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(triggerTime)) return 'TRIGGER TIME must be HH:MM';
-  if (!Array.isArray(days) || days.length === 0) return 'DAYS must be a non-empty array';
+  if (!Array.isArray(days)) return 'DAYS must be an array';
   if (days.includes('daily')) {
     if (days.length !== 1) return 'DAYS must be either daily or specific weekdays';
   } else {
@@ -51,12 +53,14 @@ function validateTaskInput({ name, projectDir, triggerTime, days, prompt }) {
       seen.add(day);
     }
   }
+  if (typeof model !== 'string' || !ALLOWED_MODELS.includes(model)) return 'Invalid MODEL';
   if (typeof prompt !== 'string' || !prompt.trim()) return 'TASK PROMPT is required';
   return null;
 }
 
-function renderRunClaudeBat(projectDir, taskId) {
+function renderRunClaudeBat(projectDir, taskId, model) {
   const safeTaskId = String(taskId);
+  const safeModel = String(model || 'claude-sonnet-4-6');
   return [
     '@echo off',
     'setlocal',
@@ -68,6 +72,7 @@ function renderRunClaudeBat(projectDir, taskId) {
     `set "LOG_FILE=%LOG_DIR%\\claude-auto-${safeTaskId}_%STAMP%.log"`,
     'if not exist "%LOG_DIR%" mkdir "%LOG_DIR%"',
     'cd /d "%PROJECT_DIR%" || (echo ERRO: project dir nao encontrado >> "%LOG_FILE%" & exit /b 1)',
+    'if not exist "%PROJECT_DIR%\\.automation" mkdir "%PROJECT_DIR%\\.automation"',
     'set "CLAUDE_EXE="',
     'if exist "%USERPROFILE%\\.local\\bin\\claude.exe" set "CLAUDE_EXE=%USERPROFILE%\\.local\\bin\\claude.exe"',
     'if not defined CLAUDE_EXE for /f "delims=" %%I in (\'where claude 2^>nul\') do if not defined CLAUDE_EXE set "CLAUDE_EXE=%%I"',
@@ -79,12 +84,12 @@ function renderRunClaudeBat(projectDir, taskId) {
     'echo Claude: %CLAUDE_EXE% >> "%LOG_FILE%"',
     'echo ============================================== >> "%LOG_FILE%"',
     'echo === PHASE 1: PLAN === >> "%LOG_FILE%"',
-    'type "%PROMPT_FILE%" | "%CLAUDE_EXE%" -p --allowedTools "Read,Write,Bash" --permission-mode acceptEdits --output-format text --max-turns 20 >> "%LOG_FILE%" 2>&1',
+    `type "%PROMPT_FILE%" | "%CLAUDE_EXE%" -p --model ${safeModel} --dangerously-skip-permissions --allowedTools "Read,Write,Bash" --permission-mode acceptEdits --output-format text --max-turns 20 >> "%LOG_FILE%" 2>&1`,
     'set "RC1=%ERRORLEVEL%"',
     'if %RC1% neq 0 (echo ERRO fase 1: exit %RC1% >> "%LOG_FILE%" & exit /b %RC1%)',
     'if not exist "%PROJECT_DIR%\\.automation\\PLAN.md" (echo ERRO: PLAN.md nao criado >> "%LOG_FILE%" & exit /b 1)',
     'echo === PHASE 2: EXECUTE === >> "%LOG_FILE%"',
-    'powershell -NoProfile -Command "(Get-Content \'%PROJECT_DIR%\\.automation\\PLAN.md\' -Raw) + \\"nExecute this plan exactly. Use Edit/Write/Bash tools. Run the validation command. Write .automation/LAST_RUN.md with timestamp, files changed, and PASS/FAIL.\\"" | "%CLAUDE_EXE%" -p --allowedTools "Read,Edit,Write,Bash" --permission-mode acceptEdits --output-format text --max-turns 40 >> "%LOG_FILE%" 2>&1',
+    `powershell -NoProfile -Command "(Get-Content \'%PROJECT_DIR%\\.automation\\PLAN.md\' -Raw) + \\"nExecute this plan exactly. Use Edit/Write/Bash tools. Run the validation command. Write .automation/LAST_RUN.md with timestamp, files changed, and PASS/FAIL.\\"" | "%CLAUDE_EXE%" -p --model ${safeModel} --dangerously-skip-permissions --allowedTools "Read,Edit,Write,Bash" --permission-mode acceptEdits --output-format text --max-turns 40 >> "%LOG_FILE%" 2>&1`,
     'set "RC2=%ERRORLEVEL%"',
     'echo ============================================== >> "%LOG_FILE%"',
     'echo Run finished: %DATE% %TIME% (exit code %RC2%) >> "%LOG_FILE%"',
@@ -112,9 +117,14 @@ function renderRunClaudeVbs(batPath) {
 function renderPowerShellTaskScript(triggerTime, days, taskSchedulerName) {
   const taskId = taskIdFromSchedulerName(taskSchedulerName);
   const vbsPath = path.join(AUTO_DIR, `run-claude-${taskId}.vbs`);
-  const trigger = Array.isArray(days) && days.length === 1 && days[0] === 'daily'
-    ? `$trigger = New-ScheduledTaskTrigger -Daily -At "${triggerTime}"`
-    : `$trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek ${days.map(day => POWERSHELL_DAYS[day]).join(',')} -At "${triggerTime}"`;
+  let trigger;
+  if (!Array.isArray(days) || days.length === 0) {
+    trigger = `$nextDay = (Get-Date).AddDays(1).ToString("yyyy-MM-dd")\n  $trigger = New-ScheduledTaskTrigger -Once -At "$nextDay ${triggerTime}"`;
+  } else if (days.length === 1 && days[0] === 'daily') {
+    trigger = `$trigger = New-ScheduledTaskTrigger -Daily -At "${triggerTime}"`;
+  } else {
+    trigger = `$trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek ${days.map(day => POWERSHELL_DAYS[day]).join(',')} -At "${triggerTime}"`;
+  }
 
   return [
     '$ProgressPreference = \'SilentlyContinue\'',
@@ -135,5 +145,6 @@ module.exports = {
   renderPowerShellTaskScript,
   DEFAULT_PROMPT,
   WEEK_DAYS,
-  POWERSHELL_DAYS
+  POWERSHELL_DAYS,
+  ALLOWED_MODELS
 };
