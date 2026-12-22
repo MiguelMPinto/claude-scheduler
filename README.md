@@ -1,111 +1,79 @@
 # Claude Scheduler
 
-Aplicacao local para agendar execucoes do Claude Code em horarios definidos, usando o Windows Task Scheduler.
-
-## Objetivo
-
-O Claude tem um limite de utilizacao por janelas de 5 horas. Este projeto existe para aproveitar melhor esse limite: em vez de gastar tokens durante horas em que estas a trabalhar, podes preparar prompts e marcar uma hora especifica para o Claude executar tarefas automaticamente, por exemplo de madrugada ou noutro periodo em que nao estas a usar a ferramenta.
-
-Assim, o trabalho automatico acontece num bloco de 5 horas que nao te faz diferenca, deixando mais margem de utilizacao para os horarios em que estas realmente a trabalhar.
+Aplicacao local para Windows que agenda tarefas para CLIs de IA (Claude Code, Codex, Gemini CLI) com o Windows Task Scheduler. Serve para usar a quota dos planos em horas em que nao estas a trabalhar.
 
 ## O que faz
 
-- Permite criar varias tarefas com nome, projeto, horario, dias da semana e prompt.
-- Regista cada tarefa no Windows Task Scheduler.
-- Gera um ficheiro `.bat` por tarefa para executar o Claude Code no projeto escolhido.
-- Guarda os prompts por tarefa.
-- Executa em duas fases:
-  - fase 1: o Claude analisa o projeto e escreve `.automation/ANALYSIS.md` e `.automation/PLAN.md`;
-  - fase 2: o Claude executa o plano, valida o resultado e escreve `.automation/LAST_RUN.md`.
-- Mostra uma agenda e um calendario das proximas execucoes.
-- Permite correr uma tarefa manualmente para teste.
-- Guarda logs em `logs/`.
+- Cria tarefas com nome, projeto, ferramenta, modelo, dias ou data, hora e prompt.
+- Executa o prompt diretamente, numa so fase e sem pedir confirmacoes.
+- Trabalha numa branch separada, numa worktree propria. A tua pasta e a tua branch atual nao sao alteradas.
+- Marca a tarefa como concluida quando corre bem e volta a tentar quando falha.
+- Mostra a agenda, um calendario com as execucoes previstas e reais, e o ultimo resultado de cada tarefa.
 
 ## Requisitos
 
-- Windows.
-- Node.js instalado.
-- Claude Code CLI instalado e autenticado.
-- `claude` disponivel no `PATH` ou em `%USERPROFILE%\.local\bin\claude.exe`.
-- Permissao para criar tarefas no Windows Task Scheduler.
+- Windows, Node.js 20.11 ou superior e git.
+- Pelo menos um CLI instalado e com sessao iniciada: `claude`, `codex` ou `gemini`.
 
-## Instalar
+## Instalar e arrancar
 
 ```powershell
 npm install
 ```
 
-## Arrancar
-
-```powershell
-npm start
-```
-
-Depois abre:
-
-```text
-http://127.0.0.1:3000
-```
-
-Tambem podes usar:
-
 ```powershell
 .\launcher.bat
 ```
 
-Para criar o atalho no Ambiente de Trabalho:
+O launcher arranca o servidor, se ainda nao estiver ativo, e abre `http://127.0.0.1:3000`. Em alternativa, usa `npm start`. Para criar um atalho no Ambiente de Trabalho:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\setup.ps1
 ```
 
-## Como usar
+## Quando corre uma tarefa
 
-1. Abre a aplicacao.
-2. Define um nome para a tarefa.
-3. Escolhe o caminho do projeto onde o Claude deve trabalhar.
-4. Define a hora de execucao, por exemplo `05:00`.
-5. Escolhe os dias em que a tarefa deve correr.
-6. Escreve o prompt ou usa o prompt por defeito.
-7. Clica em `Save Task`.
+- **Once**: uma vez, na data e hora escolhidas.
+- **Every Day** ou dias da semana: nesses dias, ate correr bem uma vez. Depois para.
+- **Keep repeating after it succeeds**: continua a correr sempre nesses dias.
 
-Ao guardar, a aplicacao cria ou atualiza a tarefa correspondente no Windows Task Scheduler. Se a tarefa estiver ativa, o Windows passa a executa-la automaticamente no horario definido.
+Se uma execucao falhar, ha ate tres novas tentativas: ao fim de 15 minutos, 1 hora e 5 horas. As novas tentativas continuam na mesma branch. Se o CLI nao tiver sessao iniciada, nao ha nova tentativa: inicia sessao e volta a correr a tarefa.
+
+`Run Again` volta a ativar uma tarefa concluida ou que ja nao tem novas tentativas. Uma tarefa **Once** cuja data ja passou corre passados cerca de dois minutos. Alterar o prompt, o projeto ou o horario tem o mesmo efeito.
+
+## Onde fica o trabalho
+
+Por defeito, cada execucao cria uma branch `auto/<id>-<data>` a partir do ultimo commit do projeto. As alteracoes por commitar na tua pasta nao sao incluidas. No fim, o runner faz commit do que faltar e remove a worktree, que fica em `%LOCALAPPDATA%\claude-scheduler\worktrees`. Se houver ficheiros que nao cabem na branch, por exemplo outro repositorio git la dentro, a worktree e mantida e a tarefa mostra um aviso. O nome da branch aparece na lista de tarefas:
+
+```powershell
+git diff main...auto/<nome-da-branch>
+```
+
+Podes escolher um nome de branch fixo. `main`, `master` e a branch aberta no projeto nao sao aceites.
+
+A opcao **None** corre diretamente na pasta do projeto, sem protecao. E a unica opcao para pastas que nao sao repositorios git.
+
+> **Atencao:** o Claude corre com `--dangerously-skip-permissions` e o Gemini com `--approval-mode=yolo`. A worktree protege a tua branch, mas nao e uma sandbox: o agente pode aceder ao resto do computador. Agenda apenas prompts em que confias.
 
 ## Testar uma tarefa
 
-Seleciona uma tarefa guardada e clica em `Test Run`. A aplicacao abre uma nova janela de terminal e executa o mesmo `.bat` que sera usado pelo agendamento.
+`Test Run` executa a tarefa guardada em segundo plano, sem abrir janelas, e mostra o log no fim. E uma execucao real e gasta quota, mas usa uma branch propria e nao marca a tarefa como concluida.
 
-## Logs
+## Configuracao opcional
 
-Os logs ficam em:
+Para usar um executavel especifico, cria `settings.json` na pasta da aplicacao:
 
-```text
-logs/
+```json
+{ "tools": { "claude": { "path": "C:\\caminho\\claude.exe" } } }
 ```
 
-Cada execucao cria um ficheiro com o identificador da tarefa e timestamp, por exemplo:
-
-```text
-claude-auto-<task-id>_2026-05-07_05-00.log
-```
-
-Tambem podes clicar em `Logs` na interface para abrir a pasta diretamente.
-
-## Ficheiros principais
-
-- `app.js`: servidor Express e API local.
-- `index.html`: interface web.
-- `lib.js`: validacao, prompt por defeito e geracao dos scripts.
-- `tasks.json`: lista de tarefas configuradas.
-- `prompt-<task-id>.txt`: prompt usado por uma tarefa.
-- `run-claude-<task-id>.bat`: runner gerado para uma tarefa.
-- `logs/`: historico das execucoes.
-- `launcher.bat`: arranca o servidor e abre o browser.
-- `setup.ps1`: cria o atalho no Ambiente de Trabalho.
+As variaveis `CLAUDE_SCHEDULER_PORT` e `CLAUDE_SCHEDULER_DATA` mudam a porta e a pasta de dados.
 
 ## Acordar o PC automaticamente
 
-Por defeito, as tarefas so correm se o computador estiver ligado e acordado. Com as configuracoes abaixo, o Windows consegue acordar o PC automaticamente a partir do sleep para executar uma tarefa.
+As tarefas pedem ao Windows para acordar o PC a partir do sleep. Para isso funcionar, os temporizadores de reativacao tem de estar ativos. Enquanto uma tarefa corre, o runner pede ao Windows para nao suspender.
+
+Se o PC estiver desligado a hora marcada, a tarefa corre depois de voltares a iniciar sessao, e o log regista o atraso.
 
 > Nao funciona com o PC completamente desligado. Para isso, a unica opcao e configurar o BIOS (ver em baixo).
 
@@ -120,10 +88,6 @@ Por defeito, as tarefas so correm se o computador estiver ligado e acordado. Com
 5. Muda o valor para **Ativar**.
    - Em portatil, faz isto tanto em **Com bateria** como em **Ligado a corrente**.
 6. Clica em OK.
-
-**Passo 2 — Re-fazer o Deploy das tarefas**
-
-Abre a aplicacao e clica em **Deploy** em cada tarefa existente. Isto re-regista a tarefa no Task Scheduler com a opcao de acordar o PC ativada.
 
 ### PC desligado → ligar automaticamente (BIOS)
 
@@ -142,8 +106,15 @@ Nem todos os computadores suportam esta funcao. Consulta o manual da tua motherb
 npm test
 ```
 
-## Notas
+```powershell
+npm run test:e2e
+```
 
-Este projeto nao aumenta nem contorna o rate limit do Claude. Ele apenas agenda trabalho para horas em que a utilizacao do teu limite e menos importante para ti.
+O segundo comando cria tarefas temporarias no Task Scheduler real, com um CLI falso, e apaga-as no fim. Nenhum dos dois gasta quota.
 
-Antes de agendares uma tarefa num projeto importante, faz primeiro um `Test Run` e confirma os logs.
+## Limitacoes
+
+- As tarefas so correm com a tua sessao do Windows iniciada, mesmo que bloqueada.
+- Cada execucao para ao fim de 60 minutos.
+- O adaptador do Gemini CLI segue a documentacao, mas ainda nao foi testado com o CLI real.
+- A aplicacao nao aumenta nem contorna os limites dos planos.

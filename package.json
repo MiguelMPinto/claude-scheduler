@@ -1,11 +1,12 @@
 {
   "name": "claude-scheduler",
-  "version": "1.0.0",
-  "description": "Visual configurator for Claude Code + Task Scheduler automation",
+  "version": "2.0.0",
+  "description": "Schedule unattended AI coding tasks with Windows Task Scheduler",
   "main": "app.js",
   "scripts": {
     "start": "node app.js",
-    "test": "node --test test/lib.test.js"
+    "test": "node --test \"test/*.test.js\"",
+    "test:e2e": "node e2e-test.mjs"
   },
   "dependencies": {
     "express": "^4.21.2"

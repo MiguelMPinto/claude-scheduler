@@ -1,49 +1,108 @@
 'use strict';
 const fs = require('fs');
-const path = require('path');
-const AUTO_DIR = __dirname;
 
-function psSingleQuoted(value) {
-  return `'${String(value).replace(/'/g, "''")}'`;
-}
+const TASK_PREFIX = 'Claude-Auto-';
+const LEGACY_TASK_NAME = 'Claude Auto Plan Execute';
+const MAX_TURNS = 60;
+// The runner enforces its own time limit; this outer limit also covers waiting for the project lock.
+const SCHEDULER_LIMIT_HOURS = 6;
+const RETRY_DELAYS_MINUTES = [15, 60, 300];
 
-const DEFAULT_PROMPT = `You are running in headless non-interactive mode.
-Your ONLY job in this session is to ANALYSE and PLAN. Do NOT execute anything.
+const DEFAULT_PROMPT = `You are operating in headless, non-interactive mode. There is no human to ask
+clarifying questions. Complete the whole job before stopping. If a step is
+ambiguous, make a reasonable choice, document it, and continue.
 
 STEP 1 - ANALYSE
-Read the project structure. Identify language, framework, test command, build command.
-Choose ONE concrete task: failing tests, urgent TODOs, or "clean up dead code in most recently modified file".
-Write findings to .automation/ANALYSIS.md.
+Read the repository structure. Identify language, framework, build/test/lint
+commands. Pick ONE concrete scoped task: failing tests, TODOs marked URGENT, or
+if nothing obvious: "clean up dead code in the most recently modified file".
 
-STEP 2 - PLAN
-Write a numbered plan to .automation/PLAN.md:
-- Chosen task (one sentence)
-- Files to modify (list)
-- Steps to execute (numbered)
-- Validation command
+STEP 2 - IMPLEMENT
+Make the changes directly.
 
-STOP after writing PLAN.md. Do NOT make any code changes.`;
+STEP 3 - VALIDATE
+Run the project's validation command (npm test / pytest / cargo test / etc).
+If it fails: make ONE targeted fix, re-run. If still failing: document and stop.
+
+STEP 4 - REPORT
+Print a 5-line summary: task chosen, files changed, validation result (PASS/FAIL).`;
 
 const WEEK_DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 const POWERSHELL_DAYS = {
-  mon: 'Monday',
-  tue: 'Tuesday',
-  wed: 'Wednesday',
-  thu: 'Thursday',
-  fri: 'Friday',
-  sat: 'Saturday',
-  sun: 'Sunday'
+  mon: 'Monday', tue: 'Tuesday', wed: 'Wednesday', thu: 'Thursday',
+  fri: 'Friday', sat: 'Saturday', sun: 'Sunday'
+};
+const PROTECTED_BRANCHES = ['main', 'master', 'develop', 'trunk', 'head'];
+const ISOLATION_MODES = ['worktree', 'none'];
+const FREE_MODEL = /^$|^[A-Za-z0-9][\w.:/-]{0,79}$/;
+
+// One adapter per CLI. The prompt always goes through stdin, never through the command line.
+const TOOLS = {
+  claude: {
+    label: 'Claude Code',
+    command: 'claude',
+    homeExe: ['.local', 'bin', 'claude.exe'],
+    models: [
+      ['claude-opus-4-7', 'Claude Opus 4.7 (Most capable)'],
+      ['claude-sonnet-4-6', 'Claude Sonnet 4.6'],
+      ['claude-haiku-4-5-20251001', 'Claude Haiku 4.5 (Fastest)']
+    ],
+    defaultModel: 'claude-sonnet-4-6',
+    args: ({ model, note }) => [
+      '-p', '--model', model, '--dangerously-skip-permissions',
+      '--disallowedTools', 'Bash(git push)', 'Bash(git push *)', 'PowerShell(git push)', 'PowerShell(git push *)',
+      '--output-format', 'text', '--max-turns', String(MAX_TURNS), '--append-system-prompt', note
+    ]
+  },
+  codex: {
+    label: 'Codex',
+    command: 'codex',
+    models: null,
+    defaultModel: '',
+    args: ({ model }) => ['exec', '--skip-git-repo-check', '--sandbox', 'workspace-write', ...(model ? ['--model', model] : []), '-']
+  },
+  gemini: {
+    label: 'Gemini CLI',
+    command: 'gemini',
+    models: null,
+    defaultModel: '',
+    args: ({ model, note }) => ['--approval-mode=yolo', '--skip-trust', ...(model ? ['--model', model] : []), '-p', note]
+  }
 };
 
-const ALLOWED_MODELS = ['claude-opus-4-7', 'claude-sonnet-4-6', 'claude-haiku-4-5-20251001'];
+function buildToolArgs(task, branch) {
+  const note = task.isolation === 'none'
+    ? 'You are running unattended. Do not push.'
+    : `You are running unattended in an isolated git worktree on branch ${branch}. Stay on this branch. Do not push or merge.`;
+  return TOOLS[task.tool].args({ model: task.model, note });
+}
 
-function validateTaskInput({ name, projectDir, triggerTime, days, prompt, model }) {
+function isValidBranch(name) {
+  return /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/.test(name)
+    && !/\.\.|\/\/|\/\.|\.lock(\/|$)|[./]$/.test(name);
+}
+
+function parseRunDate(runDate, triggerTime) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(runDate || '');
+  if (!match) return null;
+  const [year, month, day] = match.slice(1).map(Number);
+  const [hour, minute] = String(triggerTime).split(':').map(Number);
+  const date = new Date(year, month - 1, day, hour, minute);
+  return date.getMonth() === month - 1 && date.getDate() === day ? date : null;
+}
+
+function validateTaskInput(task, now = new Date(), { allowPast = false } = {}) {
+  const { name, projectDir, triggerTime, days, prompt, tool, model, runDate, branch, isolation } = task;
   if (typeof name !== 'string' || !name.trim()) return 'TASK NAME is required';
   if (!projectDir) return 'PROJECT PATH is required';
   if (!fs.existsSync(projectDir)) return `Project dir not found: ${projectDir}`;
   if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(triggerTime)) return 'TRIGGER TIME must be HH:MM';
   if (!Array.isArray(days)) return 'DAYS must be an array';
-  if (days.includes('daily')) {
+  if (days.length === 0) {
+    const at = parseRunDate(runDate, triggerTime);
+    if (!at) return 'RUN DATE must be a valid date (YYYY-MM-DD)';
+    if (at <= now && !allowPast) return 'RUN DATE and TRIGGER TIME are in the past';
+  } else if (days.includes('daily')) {
     if (days.length !== 1) return 'DAYS must be either daily or specific weekdays';
   } else {
     const seen = new Set();
@@ -53,98 +112,137 @@ function validateTaskInput({ name, projectDir, triggerTime, days, prompt, model 
       seen.add(day);
     }
   }
-  if (typeof model !== 'string' || !ALLOWED_MODELS.includes(model)) return 'Invalid MODEL';
+  if (!Object.hasOwn(TOOLS, tool)) return `Invalid TOOL: ${tool}`;
+  const { models } = TOOLS[tool];
+  if (typeof model !== 'string' || !(models ? models.some(([id]) => id === model) : FREE_MODEL.test(model))) return 'Invalid MODEL';
+  if (!ISOLATION_MODES.includes(isolation)) return 'Invalid ISOLATION';
+  const problem = branchError(branch);
+  if (problem) return problem;
   if (typeof prompt !== 'string' || !prompt.trim()) return 'TASK PROMPT is required';
   return null;
 }
 
-function renderRunClaudeBat(projectDir, taskId, model) {
-  const safeTaskId = String(taskId);
-  const safeModel = String(model || 'claude-sonnet-4-6');
-  return [
-    '@echo off',
-    'setlocal',
-    `set "PROJECT_DIR=${projectDir}"`,
-    `set "AUTO_DIR=${AUTO_DIR}"`,
-    'set "LOG_DIR=%AUTO_DIR%\\logs"',
-    `set "PROMPT_FILE=%AUTO_DIR%\\prompt-${safeTaskId}.txt"`,
-    "for /f \"tokens=*\" %%I in ('powershell -NoProfile -Command \"Get-Date -Format 'yyyy-MM-dd_HH-mm'\"') do set STAMP=%%I",
-    `set "LOG_FILE=%LOG_DIR%\\claude-auto-${safeTaskId}_%STAMP%.log"`,
-    'if not exist "%LOG_DIR%" mkdir "%LOG_DIR%"',
-    'cd /d "%PROJECT_DIR%" || (echo ERRO: project dir nao encontrado >> "%LOG_FILE%" & exit /b 1)',
-    'if not exist "%PROJECT_DIR%\\.automation" mkdir "%PROJECT_DIR%\\.automation"',
-    'set "CLAUDE_EXE="',
-    'if exist "%USERPROFILE%\\.local\\bin\\claude.exe" set "CLAUDE_EXE=%USERPROFILE%\\.local\\bin\\claude.exe"',
-    'if not defined CLAUDE_EXE for /f "delims=" %%I in (\'where claude 2^>nul\') do if not defined CLAUDE_EXE set "CLAUDE_EXE=%%I"',
-    'if not defined CLAUDE_EXE (echo ERRO: claude nao encontrado no PATH nem em %%USERPROFILE%%\\.local\\bin\\claude.exe >> "%LOG_FILE%" & exit /b 1)',
-    'if not exist "%PROMPT_FILE%" (echo ERRO: prompt file nao encontrado: %PROMPT_FILE% >> "%LOG_FILE%" & exit /b 1)',
-    'echo ============================================== >> "%LOG_FILE%"',
-    'echo Run started: %DATE% %TIME% >> "%LOG_FILE%"',
-    'echo Project: %PROJECT_DIR% >> "%LOG_FILE%"',
-    'echo Claude: %CLAUDE_EXE% >> "%LOG_FILE%"',
-    'echo ============================================== >> "%LOG_FILE%"',
-    'echo === PHASE 1: PLAN === >> "%LOG_FILE%"',
-    `type "%PROMPT_FILE%" | "%CLAUDE_EXE%" -p --model ${safeModel} --dangerously-skip-permissions --allowedTools "Read,Write,Bash" --permission-mode acceptEdits --output-format text --max-turns 20 >> "%LOG_FILE%" 2>&1`,
-    'set "RC1=%ERRORLEVEL%"',
-    'if %RC1% neq 0 (echo ERRO fase 1: exit %RC1% >> "%LOG_FILE%" & exit /b %RC1%)',
-    'if not exist "%PROJECT_DIR%\\.automation\\PLAN.md" (echo ERRO: PLAN.md nao criado >> "%LOG_FILE%" & exit /b 1)',
-    'echo === PHASE 2: EXECUTE === >> "%LOG_FILE%"',
-    `powershell -NoProfile -Command "(Get-Content \'%PROJECT_DIR%\\.automation\\PLAN.md\' -Raw) + \\"nExecute this plan exactly. Use Edit/Write/Bash tools. Run the validation command. Write .automation/LAST_RUN.md with timestamp, files changed, and PASS/FAIL.\\"" | "%CLAUDE_EXE%" -p --model ${safeModel} --dangerously-skip-permissions --allowedTools "Read,Edit,Write,Bash" --permission-mode acceptEdits --output-format text --max-turns 40 >> "%LOG_FILE%" 2>&1`,
-    'set "RC2=%ERRORLEVEL%"',
-    'echo ============================================== >> "%LOG_FILE%"',
-    'echo Run finished: %DATE% %TIME% (exit code %RC2%) >> "%LOG_FILE%"',
-    'echo ============================================== >> "%LOG_FILE%"',
-    'exit /b %RC2%'
-  ].join('\r\n');
+function branchError(branch) {
+  if (!branch) return null;
+  if (!isValidBranch(branch)) return 'Invalid BRANCH name';
+  return PROTECTED_BRANCHES.includes(branch.toLowerCase()) ? `BRANCH ${branch} is protected; choose another name` : null;
 }
 
-function taskIdFromSchedulerName(taskSchedulerName) {
-  const prefix = 'Claude-Auto-';
-  const name = String(taskSchedulerName || '');
-  return name.startsWith(prefix) ? name.slice(prefix.length) : name;
-}
+const vbsString = value => `"${String(value).replace(/"/g, '""')}"`;
 
-function renderRunClaudeVbs(batPath) {
-  const escaped = batPath.replace(/"/g, '""');
+// Runs hidden and hands the runner's exit code back to Task Scheduler.
+function renderRunClaudeVbs({ nodePath, runnerPath, taskId, dataDir }) {
+  // shell.Run expands %NAME%, so paths travel in variables: their own percent signs stay as they are.
   return [
-    'Dim shell',
+    'Option Explicit',
+    'Dim shell, env, command, rc',
     'Set shell = CreateObject("WScript.Shell")',
-    `shell.Run """${escaped}""", 0, True`,
-    'Set shell = Nothing'
+    'Set env = shell.Environment("PROCESS")',
+    `env("CLAUDE_SCHEDULER_NODE") = ${vbsString(nodePath)}`,
+    `env("CLAUDE_SCHEDULER_RUNNER") = ${vbsString(runnerPath)}`,
+    `env("CLAUDE_SCHEDULER_RUN_DATA") = ${vbsString(dataDir)}`,
+    `command = ${vbsString(`"%CLAUDE_SCHEDULER_NODE%" "%CLAUDE_SCHEDULER_RUNNER%" "${taskId}" --data "%CLAUDE_SCHEDULER_RUN_DATA%"`)}`,
+    'If WScript.Arguments.Count > 0 Then command = command & " --retry"',
+    'rc = 1',
+    'On Error Resume Next',
+    'rc = shell.Run(command, 0, True)',
+    'If Err.Number <> 0 Then rc = 1',
+    'WScript.Quit rc'
   ].join('\r\n');
 }
 
-function renderPowerShellTaskScript(triggerTime, days, taskSchedulerName) {
-  const taskId = taskIdFromSchedulerName(taskSchedulerName);
-  const vbsPath = path.join(AUTO_DIR, `run-claude-${taskId}.vbs`);
-  let trigger;
-  if (!Array.isArray(days) || days.length === 0) {
-    trigger = `$nextDay = (Get-Date).AddDays(1).ToString("yyyy-MM-dd")\n  $trigger = New-ScheduledTaskTrigger -Once -At "$nextDay ${triggerTime}"`;
-  } else if (days.length === 1 && days[0] === 'daily') {
-    trigger = `$trigger = New-ScheduledTaskTrigger -Daily -At "${triggerTime}"`;
-  } else {
-    trigger = `$trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek ${days.map(day => POWERSHELL_DAYS[day]).join(',')} -At "${triggerTime}"`;
-  }
+// Windows Script Host reads UTF-16LE with BOM reliably; UTF-8 breaks paths with accents.
+function encodeVbs(text) {
+  return Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]);
+}
 
+function psSingleQuoted(value) {
+  return `'${String(value).replace(/'/g, "''")}'`;
+}
+
+function psScript(lines) {
   return [
-    '$ProgressPreference = \'SilentlyContinue\'',
-    `$taskName = ${psSingleQuoted(taskSchedulerName)}`,
-    `$vbsPath = ${psSingleQuoted(vbsPath)}`,
-    `$workDir = ${psSingleQuoted(AUTO_DIR)}`,
-    '$action = New-ScheduledTaskAction -Execute \'wscript.exe\' -Argument (\'/nologo "\' + $vbsPath + \'"\')',
-    trigger,
-    '$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 1) -MultipleInstances IgnoreNew -StartWhenAvailable -WakeToRun -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries',
-    '$task = Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -RunLevel Limited -Force'
+    "$ProgressPreference = 'SilentlyContinue'",
+    "$ErrorActionPreference = 'Stop'",
+    'try {',
+    ...lines,
+    '} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }'
   ].join('\n');
 }
 
+function localStamp(date) {
+  const p = n => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())}T${p(date.getHours())}:${p(date.getMinutes())}:00`;
+}
+
+function actionLine(vbsPath, flag = '') {
+  return `$action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ('//B //Nologo "' + ${psSingleQuoted(vbsPath)} + '"${flag}')`;
+}
+
+const SETTINGS = `New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours ${SCHEDULER_LIMIT_HOURS}) -MultipleInstances IgnoreNew -StartWhenAvailable -WakeToRun -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries`;
+
+function renderPowerShellTaskScript(task, vbsPath) {
+  const { days, triggerTime, runDate, taskSchedulerName } = task;
+  let trigger;
+  if (days.length === 0) {
+    trigger = [`$trigger = New-ScheduledTaskTrigger -Once -At '${runDate}T${triggerTime}:00'`];
+  } else {
+    const when = days[0] === 'daily' ? '-Daily' : `-Weekly -DaysOfWeek ${days.map(day => POWERSHELL_DAYS[day]).join(',')}`;
+    trigger = [`$trigger = New-ScheduledTaskTrigger ${when} -At "${triggerTime}"`];
+  }
+  return psScript([
+    actionLine(vbsPath),
+    ...trigger,
+    // Without a UTC offset Windows keeps the local time when the clocks change.
+    "$trigger.StartBoundary = ([datetime]$trigger.StartBoundary).ToString('s')",
+    `$settings = ${SETTINGS}`,
+    `$null = Register-ScheduledTask -TaskName ${psSingleQuoted(taskSchedulerName)} -Action $action -Trigger $trigger -Settings $settings -RunLevel Limited -Force`
+  ]);
+}
+
+function renderRetryScript(task, vbsPath, attempt, at) {
+  const stamp = localStamp(at);
+  return psScript([
+    actionLine(vbsPath, ' retry'),
+    `$trigger = New-ScheduledTaskTrigger -Once -At '${stamp}'`,
+    `$trigger.StartBoundary = '${stamp}'`,
+    `$trigger.EndBoundary = '${localStamp(new Date(at.getTime() + 7 * 86400000))}'`,
+    `$settings = ${SETTINGS} -DeleteExpiredTaskAfter (New-TimeSpan -Days 1)`,
+    `$null = Register-ScheduledTask -TaskName ${psSingleQuoted(`${task.taskSchedulerName}-retry${attempt}`)} -Action $action -Trigger $trigger -Settings $settings -RunLevel Limited -Force`
+  ]);
+}
+
+const AUTH_FAILURE = /failed to authenticate|not logged in|please run \/login|401 (oauth|unauthorized)|oauth (access )?token (has expired|is invalid)/i;
+const QUOTA_FAILURE = /(hit|reached|exceeded) (your|the) [\w -]*limit|usage limit reached|rate.?limit(ed| exceeded)|quota exceeded/i;
+const NETWORK_FAILURE = /unable to connect|connectionrefused|ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|network error/i;
+
+const AUTH_MESSAGE = /^(failed to authenticate\b|not logged in\b.*\/login|please run \/login|(api error: )?401 (oauth|unauthorized))/im;
+const QUOTA_MESSAGE = /^(you.ve (hit|reached|exceeded) your [\w -]*limit|claude( ai)? usage limit reached|[\w-]+ limit reached\b.*reset|api error: (429|rate limit))/im;
+
+function classifyResult({ code, output = '', timedOut = false }) {
+  const fail = (kind, retry = true) => ({ ok: false, kind, retry });
+  if (timedOut) return fail('timeout');
+  const text = output.trim();
+  if (code === 0) {
+    // A CLI can print a login or limit message and still exit 0. Only trust its exact messages in a
+    // short output, so that a report about logins or limits is not mistaken for a failure.
+    if (text.length < 300 && AUTH_MESSAGE.test(text)) return fail('auth', false);
+    if (text.length < 300 && QUOTA_MESSAGE.test(text)) return fail('quota');
+    return { ok: true, kind: null, retry: false };
+  }
+  const tail = text.slice(-2000);
+  if (AUTH_FAILURE.test(tail)) return fail('auth', false);
+  if (QUOTA_FAILURE.test(tail)) return fail('quota');
+  return fail(NETWORK_FAILURE.test(tail) ? 'network' : 'error');
+}
+
+function retryDelayMinutes(attempt) {
+  return RETRY_DELAYS_MINUTES[attempt - 1] ?? null;
+}
+
 module.exports = {
-  validateTaskInput,
-  renderRunClaudeBat,
-  renderRunClaudeVbs,
-  renderPowerShellTaskScript,
-  DEFAULT_PROMPT,
-  WEEK_DAYS,
-  POWERSHELL_DAYS,
-  ALLOWED_MODELS
+  TASK_PREFIX, LEGACY_TASK_NAME, SCHEDULER_LIMIT_HOURS, DEFAULT_PROMPT, WEEK_DAYS, TOOLS,
+  validateTaskInput, branchError, parseRunDate, buildToolArgs,
+  renderRunClaudeVbs, encodeVbs, renderPowerShellTaskScript, renderRetryScript, psScript, psSingleQuoted,
+  classifyResult, retryDelayMinutes
 };

@@ -13,10 +13,13 @@ logs/
 # Local scheduler state and generated task files
 config.json
 tasks.json
+settings.json
+state/
 prompt.txt
 prompt-*.txt
 run-claude.bat
 run-claude-*.bat
+run-claude-*.vbs
 
 # Claude Code / automation plugin state
 .automation/
@@ -25,6 +28,7 @@ run-claude-*.bat
 .codex/
 
 # Browser / automation profiles
+.playwright-mcp/
 .edge-cdp-profile-*/
 .playwright-cdp-profile/
 .playwright-cdp-profile-*/
