@@ -81,9 +81,13 @@ function createStore(dataDir) {
     }
   }
 
-  function readState(id) {
+  // Pass held when the caller holds the task lock: then no run can be in progress.
+  function readState(id, { held = false } = {}) {
     const state = { status: 'pending', done: false, attempts: 0, history: [], ...readStateFile(id) };
-    if (['running', 'waiting'].includes(state.status) && !isLocked(taskKey(id))) {
+    if (['running', 'waiting'].includes(state.status) && (held || !isLocked(taskKey(id)))) {
+      const { startedAt, trigger, lastBranch = '', safetyRetryAt } = state;
+      state.history = [...state.history, { startedAt, finishedAt: null, ok: false, interrupted: true, trigger, branch: lastBranch }];
+      if (new Date(safetyRetryAt || 0) > new Date()) state.nextRetryAt = safetyRetryAt;
       state.status = 'interrupted';
       state.lastError = 'The run was interrupted before it finished';
       state.lastErrorKind = 'interrupted';

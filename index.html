@@ -62,6 +62,7 @@ button, input, textarea { font: inherit; }
   margin-bottom: 6px;
 }
 .row { display: flex; gap: 8px; align-items: center; }
+#model:not([hidden]) + #modelText { margin-top: 6px; }
 .inp, .ta, select {
   width: 100%;
   background: #ffffff;
@@ -361,12 +362,14 @@ button, input, textarea { font: inherit; }
 <script>
 const dayDefs = [['mon', 'Mon'], ['tue', 'Tue'], ['wed', 'Wed'], ['thu', 'Thu'], ['fri', 'Fri'], ['sat', 'Sat'], ['sun', 'Sun']];
 const TOKEN = document.querySelector('meta[name="scheduler-token"]').content;
+const OTHER_MODEL = 'other:'; // not a valid model name
 const colors = ['#2563eb', '#16a34a', '#f59e0b', '#db2777', '#7c3aed', '#0891b2', '#ea580c', '#64748b'];
 
 let tasks = [];
 let meta = { tools: [], defaultPrompt: '' };
 const watching = new Map(); // test runs in progress: task id -> { since, startedAt }
 let selectedTaskId = null;
+let loadedForm = ''; // the form as it was loaded, to notice unsaved changes
 let selectedDays = new Set(dayDefs.map(([key]) => key));
 let calendarDate = new Date();
 calendarDate.setDate(1);
@@ -395,8 +398,9 @@ function whenText(iso) {
 }
 
 // Finished, stuck without another attempt, or a one-time task whose date has passed.
+// The safety retry of an interrupted run can be hours away, so that one may run again before it.
 function canRunAgain(task) {
-  if (!task.enabled || isBusy(task) || task.nextRetryAt) return false;
+  if (!task.enabled || isBusy(task) || (task.nextRetryAt && task.status !== 'interrupted')) return false;
   const missed = !task.days.length && new Date(`${task.runDate}T${task.triggerTime}`) < new Date();
   return (task.done && !task.repeat) || ['failed', 'interrupted'].includes(task.status) || missed;
 }
@@ -503,15 +507,26 @@ function toolSpec() {
   return meta.tools.find(tool => tool.id === $('tool').value);
 }
 
+function toolOptions() {
+  return meta.tools.map(tool => new Option(tool.installed ? tool.label : `${tool.label} (not installed)`, tool.id));
+}
+
 function setTool(id, model) {
   $('tool').value = id;
   const spec = toolSpec();
   if (!spec) return;
+  const value = model ?? spec.defaultModel;
+  const listed = Boolean(spec.models?.some(([known]) => known === value));
   $('model').hidden = !spec.models;
-  $('modelText').hidden = Boolean(spec.models);
-  $('model').replaceChildren(...(spec.models || []).map(([value, label]) => new Option(label, value)));
-  $('model').value = model ?? spec.defaultModel;
-  $('modelText').value = spec.models ? '' : model ?? spec.defaultModel;
+  $('model').replaceChildren(...[...(spec.models || []), [OTHER_MODEL, 'Other model...']].map(([known, label]) => new Option(label, known)));
+  $('model').value = listed ? value : OTHER_MODEL;
+  $('modelText').value = listed ? '' : value;
+  $('modelText').placeholder = spec.models ? 'Model name' : 'CLI default';
+  showModelText();
+}
+
+function showModelText() {
+  $('modelText').hidden = $('model').value !== OTHER_MODEL;
 }
 
 function setIsolation(value) {
@@ -532,7 +547,7 @@ function taskFromForm(base) {
     projectDir: $('projectDir').value.trim(),
     triggerTime: $('triggerTime').value,
     tool: $('tool').value,
-    model: toolSpec()?.models ? $('model').value : $('modelText').value.trim(),
+    model: $('model').value === OTHER_MODEL ? $('modelText').value.trim() : $('model').value,
     days,
     runDate: days.length ? null : $('runDate').value,
     repeat: $('repeat').checked,
@@ -541,6 +556,22 @@ function taskFromForm(base) {
     prompt: $('prompt').value,
     enabled: base ? base.enabled !== false : true
   };
+}
+
+function rememberForm() {
+  loadedForm = JSON.stringify(taskFromForm());
+}
+
+function mayDiscardForm() {
+  return JSON.stringify(taskFromForm()) === loadedForm || confirm('Discard the unsaved changes in the task editor?');
+}
+
+function openTask(task) {
+  if (mayDiscardForm()) loadTask(task);
+}
+
+function clearByUser() {
+  if (mayDiscardForm()) clearForm();
 }
 
 function clearForm() {
@@ -555,6 +586,7 @@ function clearForm() {
   setTool('claude');
   setIsolation('worktree');
   daysToSelection(['daily']);
+  rememberForm();
   renderTasks();
 }
 
@@ -570,6 +602,7 @@ function loadTask(task) {
   setTool(task.tool || 'claude', task.model);
   setIsolation(task.isolation || 'worktree');
   daysToSelection(task.days || ['daily']);
+  rememberForm();
   renderTasks();
 }
 
@@ -578,13 +611,15 @@ function statusLine(task) {
   const kind = isBusy(task) ? 'busy' : { succeeded: 'ok', failed: 'err', interrupted: 'err' }[task.status] || '';
   line.className = `task-status ${kind}`;
   const branch = task.lastBranch ? ` on ${task.lastBranch}` : '';
+  const error = String(task.lastError || '').trim().replace(/([^.!?])$/, '$1.');
+  const notes = [task.noChanges && 'nothing changed', task.warning].filter(Boolean).join('; ');
   const retry = task.nextRetryAt ? ` Next attempt: ${whenText(task.nextRetryAt)}.` : '';
   line.textContent = {
     waiting: 'Waiting for another task on this project...',
     running: `Running since ${whenText(task.startedAt)}${branch}`,
-    succeeded: `${task.done ? 'Done' : 'Last run succeeded'} ${whenText(task.finishedAt)}${branch}${task.warning ? ` (${task.warning})` : ''}`,
-    failed: `Failed ${whenText(task.finishedAt)}: ${task.lastError}${retry}`,
-    interrupted: `${task.lastError}${retry}`
+    succeeded: `${task.done ? 'Done' : 'Last run succeeded'} ${whenText(task.finishedAt)}${branch}${notes && ` (${notes})`}`,
+    failed: `Failed ${whenText(task.finishedAt)}: ${error}${retry}`,
+    interrupted: `${error}${retry}`
   }[task.status] || (task.nextRetryAt ? `Starts ${whenText(task.nextRetryAt)}` : 'Not run yet');
   return line;
 }
@@ -631,7 +666,7 @@ function renderTasks() {
     edit.className = 'btn btn-mini';
     edit.type = 'button';
     edit.textContent = 'Edit';
-    edit.addEventListener('click', () => loadTask(task));
+    edit.addEventListener('click', () => openTask(task));
 
     const del = document.createElement('button');
     del.className = 'btn btn-mini btn-danger';
@@ -671,7 +706,7 @@ function renderAgenda() {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'agenda-item';
-    btn.addEventListener('click', () => loadTask(item.task));
+    btn.addEventListener('click', () => openTask(item.task));
     const top = document.createElement('div');
     top.className = 'agenda-top';
     const date = document.createElement('span');
@@ -771,7 +806,7 @@ function renderDayDetail(day) {
   box.appendChild(heading);
 
   const items = [
-    ...pastRuns(day).map(({ task, run, at }) => ({ task, at, note: run.ok ? 'Succeeded' : 'Failed' })),
+    ...pastRuns(day).map(({ task, run, at }) => ({ task, at, note: run.ok ? 'Succeeded' : run.interrupted ? 'Interrupted' : 'Failed' })),
     ...Schedule.plannedOn(tasks, day, new Date()).map(({ task, at }) => ({ task, at, note: 'Planned' }))
   ];
   if (!items.length) {
@@ -786,7 +821,7 @@ function renderDayDetail(day) {
     const item = document.createElement('button');
     item.className = 'agenda-item';
     item.type = 'button';
-    item.addEventListener('click', () => loadTask(task));
+    item.addEventListener('click', () => openTask(task));
     const top = document.createElement('div');
     top.className = 'agenda-top';
     const name = document.createElement('span');
@@ -827,7 +862,7 @@ async function loadOrphans() {
   $('orphans').replaceChildren(...list.map(({ name, state }) => {
     const box = document.createElement('div');
     box.className = 'notice';
-    box.textContent = 'Windows has a scheduled task that is not in this list. It may still run.';
+    box.textContent = `Windows has a scheduled task that is not in this list. ${state === 'Disabled' ? 'It is disabled, so it will not run.' : 'It may still run.'}`;
     const row = document.createElement('div');
     row.className = 'row';
     const label = document.createElement('strong');
@@ -852,10 +887,10 @@ async function loadOrphans() {
   }));
 }
 
-async function showLog(task) {
+async function showLog(task, { keepOutput = false } = {}) {
   try {
     const { name, text } = await api('GET', `/api/tasks/${task.id}/log`);
-    clearConsole();
+    if (!keepOutput) clearConsole();
     appendLog(name ? `${name}\n${text}` : 'No log yet.');
   } catch (e) {
     appendLog('Cannot read the log: ' + e.message, 'error');
@@ -871,11 +906,12 @@ async function checkTestRuns() {
     watching.delete(id);
     if (!task) continue;
     if (task.startedAt === info.startedAt) {
-      appendLog('The test run did not start.', 'error');
+      appendLog(`The test run of "${task.name}" did not start.`, 'error');
       continue;
     }
-    await showLog(task);
-    appendLog(task.status === 'succeeded' ? 'Test run succeeded.' : `Test run failed: ${task.lastError}`, task.status === 'succeeded' ? 'success' : 'error');
+    // Other test runs may have ended too, so their results stay.
+    await showLog(task, { keepOutput: true });
+    appendLog(`Test run of "${task.name}" ${task.status === 'succeeded' ? 'succeeded.' : `failed: ${task.lastError}`}`, task.status === 'succeeded' ? 'success' : 'error');
   }
 }
 
@@ -934,7 +970,7 @@ async function saveTask() {
       if (fresh) loadTask(fresh);
     }
   } catch (e) {
-    appendLog('Fetch error: ' + e.message, 'error');
+    appendLog('Save failed: ' + e.message, 'error');
   } finally {
     setBusy(false);
   }
@@ -993,11 +1029,14 @@ async function resetTask(task) {
 }
 
 async function browse() {
+  $('browseBtn').disabled = true;
   try {
-    const result = await api('POST', '/api/browse');
+    const result = await api('POST', '/api/browse', { path: $('projectDir').value.trim() });
     if (result.path) $('projectDir').value = result.path;
   } catch (e) {
     appendLog('Browse failed: ' + e.message, 'error');
+  } finally {
+    $('browseBtn').disabled = false;
   }
 }
 
@@ -1021,9 +1060,13 @@ document.querySelectorAll('.tab').forEach(btn => {
 
 $('saveBtn').addEventListener('click', saveTask);
 $('testRunBtn').addEventListener('click', runSelectedTask);
-$('clearBtn').addEventListener('click', clearForm);
+$('clearBtn').addEventListener('click', clearByUser);
 $('loadDefaultBtn').addEventListener('click', () => { $('prompt').value = meta.defaultPrompt; });
 $('tool').addEventListener('change', () => setTool($('tool').value));
+$('model').addEventListener('change', () => {
+  showModelText();
+  if (!$('modelText').hidden) $('modelText').focus();
+});
 $('isolation').addEventListener('change', () => setIsolation($('isolation').value));
 $('browseBtn').addEventListener('click', browse);
 $('viewLogsBtn').addEventListener('click', () => postSimple('/api/open-logs', 'Opened logs folder.'));
@@ -1046,7 +1089,7 @@ async function start() {
   } catch (e) {
     appendLog('Cannot reach the server: ' + e.message, 'error');
   }
-  $('tool').replaceChildren(...meta.tools.map(tool => new Option(tool.label, tool.id)));
+  $('tool').replaceChildren(...toolOptions());
   clearForm();
   appendLog('Ready.');
   await loadTasks();

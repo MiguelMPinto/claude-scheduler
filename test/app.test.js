@@ -10,7 +10,7 @@ const { createApp } = require('../app');
 
 const TOKEN = 'test-token';
 
-async function server(t, { fail = {} } = {}) {
+async function server(t, { fail = {}, pickFolder } = {}) {
   const s = sandbox(t);
   const windows = new Map(); // what Task Scheduler would hold
   const step = (name, action) => async (...args) => {
@@ -26,7 +26,7 @@ async function server(t, { fail = {} } = {}) {
     list: async () => [...windows.keys()].map(name => ({ name, state: 'Ready' }))
   };
   const started = [];
-  const app = createApp({ store: s.store, scheduler, token: TOKEN, startRunner: id => started.push(id), now: () => new Date(2026, 11, 22, 12, 0) });
+  const app = createApp({ store: s.store, scheduler, token: TOKEN, startRunner: id => started.push(id), pickFolder, now: () => new Date(2026, 11, 22, 12, 0) });
   const listener = app.listen(0, '127.0.0.1');
   await new Promise(resolve => listener.once('listening', resolve));
   t.after(() => { listener.closeAllConnections(); listener.close(); });
@@ -321,4 +321,62 @@ test('a run cannot start while new work is being saved', async t => {
   s.scheduler.register = async x => { locked = await acquireLock(s.store.taskKey(task.id)); return register(x); };
   await s.request('PUT', `/api/tasks/${task.id}`, { prompt: 'new' });
   assert.equal(locked, null);
+});
+
+test('a one-time task whose date was cleared is refused', async t => {
+  const s = await server(t);
+  assert.match((await s.request('POST', '/api/tasks', s.input({ days: [], runDate: '' }))).error, /RUN DATE/);
+  assert.equal(s.windows.size, 0);
+});
+
+test('a tool that is not installed is refused when saving and marked in the list', async t => {
+  const s = await server(t);
+  const settings = s.store.readSettings();
+  settings.tools.gemini = { path: 'C:\\nope\\gemini.exe' };
+  fs.writeFileSync(path.join(s.dataDir, 'settings.json'), JSON.stringify(settings));
+  assert.match((await s.request('POST', '/api/tasks', s.input({ tool: 'gemini', model: '' }))).error, /Gemini CLI not found/);
+  assert.equal(s.windows.size, 0);
+  const { tools } = (await s.request('GET', '/api/meta')).json;
+  assert.deepEqual(tools.map(tool => [tool.id, tool.installed]), [['claude', true], ['codex', true], ['gemini', false]]);
+});
+
+test('only one folder window opens at a time, starting at the current path', async t => {
+  const asked = [];
+  let choose;
+  const s = await server(t, { pickFolder: current => { asked.push(current); return new Promise(resolve => { choose = resolve; }); } });
+  const first = s.request('POST', '/api/browse', { path: 'C:\\João' });
+  while (!choose) await new Promise(r => setTimeout(r, 10));
+  assert.equal((await s.request('POST', '/api/browse', { path: '' })).status, 409);
+  choose('C:\\new');
+  assert.equal((await first).json.path, 'C:\\new');
+  assert.deepEqual(asked, ['C:\\João']);
+  choose = null;
+  const second = s.request('POST', '/api/browse', {});
+  while (!choose) await new Promise(r => setTimeout(r, 10));
+  choose('');
+  assert.equal((await second).status, 200);
+});
+
+test('a request that is too large or malformed gets a readable error', async t => {
+  const s = await server(t);
+  const large = await s.request('POST', '/api/tasks', s.input({ prompt: 'a'.repeat(1200000) }));
+  assert.equal(large.status, 413);
+  assert.match(large.json.error, /too large/);
+  const broken = await s.request('POST', '/api/tasks', 'not an object');
+  assert.equal(broken.status, 400);
+  assert.doesNotMatch(broken.text, /node_modules/);
+  assert.equal(broken.json.ok, false);
+});
+
+test('reset and new work keep an interrupted run in the history and forget its retry', async t => {
+  const s = await server(t);
+  const { task } = await s.request('POST', '/api/tasks', s.input());
+  const interrupted = { status: 'running', startedAt: '2026-12-22T05:00:00.000Z', trigger: 'schedule', safetyRetryAt: new Date(Date.now() + 3600000).toISOString() };
+  for (const change of [() => s.request('POST', `/api/tasks/${task.id}/reset`), () => s.request('PUT', `/api/tasks/${task.id}`, { prompt: 'new' }), () => s.request('PUT', `/api/tasks/${task.id}`, { enabled: false })]) {
+    s.store.writeState(task.id, interrupted);
+    await change();
+    const state = s.store.readState(task.id);
+    assert.equal(state.history.length, 1);
+    assert.equal(state.nextRetryAt, null);
+  }
 });

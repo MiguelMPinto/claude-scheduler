@@ -42,12 +42,13 @@ const TOOLS = {
     label: 'Claude Code',
     command: 'claude',
     homeExe: ['.local', 'bin', 'claude.exe'],
+    // The CLI maps these names to its newest models. Any other model name is accepted too.
     models: [
-      ['claude-opus-4-7', 'Claude Opus 4.7 (Most capable)'],
-      ['claude-sonnet-4-6', 'Claude Sonnet 4.6'],
-      ['claude-haiku-4-5-20251001', 'Claude Haiku 4.5 (Fastest)']
+      ['opus', 'Claude Opus, latest (Most capable)'],
+      ['sonnet', 'Claude Sonnet, latest'],
+      ['haiku', 'Claude Haiku, latest (Fastest)']
     ],
-    defaultModel: 'claude-sonnet-4-6',
+    defaultModel: 'sonnet',
     args: ({ model, note }) => [
       '-p', '--model', model, '--dangerously-skip-permissions',
       '--disallowedTools', 'Bash(git push)', 'Bash(git push *)', 'PowerShell(git push)', 'PowerShell(git push *)',
@@ -59,6 +60,8 @@ const TOOLS = {
     command: 'codex',
     models: null,
     defaultModel: '',
+    // It has no option for extra instructions, and its sandbox cannot write to the git data of a worktree.
+    prompt: ({ note, isolated, prompt }) => `${note}${isolated ? ' Do not commit: your changes are committed for you when you finish.' : ''}\n\n${prompt}`,
     args: ({ model }) => ['exec', '--skip-git-repo-check', '--sandbox', 'workspace-write', ...(model ? ['--model', model] : []), '-']
   },
   gemini: {
@@ -70,11 +73,28 @@ const TOOLS = {
   }
 };
 
-function buildToolArgs(task, branch) {
-  const note = task.isolation === 'none'
+function runNote(task, branch) {
+  return task.isolation === 'none'
     ? 'You are running unattended. Do not push.'
     : `You are running unattended in an isolated git worktree on branch ${branch}. Stay on this branch. Do not push or merge.`;
-  return TOOLS[task.tool].args({ model: task.model, note });
+}
+
+function buildToolArgs(task, branch) {
+  return TOOLS[task.tool].args({ model: task.model, note: runNote(task, branch) });
+}
+
+function buildPrompt(task, branch) {
+  const { prompt } = TOOLS[task.tool];
+  return prompt ? prompt({ note: runNote(task, branch), isolated: task.isolation !== 'none', prompt: task.prompt }) : task.prompt;
+}
+
+// A relative path would mean one folder for the server and another for Task Scheduler.
+function projectDirError(dir) {
+  if (!dir) return 'PROJECT PATH is required';
+  if (!/^(?:[a-z]:[\\/]|[\\/]{2})/i.test(dir)) return 'PROJECT PATH must be a full path, such as C:\\dev\\my-project';
+  const stat = fs.statSync(dir, { throwIfNoEntry: false });
+  if (!stat) return `Project dir not found: ${dir}`;
+  return stat.isDirectory() ? null : 'PROJECT PATH must be a folder';
 }
 
 function isValidBranch(name) {
@@ -94,8 +114,8 @@ function parseRunDate(runDate, triggerTime) {
 function validateTaskInput(task, now = new Date(), { allowPast = false } = {}) {
   const { name, projectDir, triggerTime, days, prompt, tool, model, runDate, branch, isolation } = task;
   if (typeof name !== 'string' || !name.trim()) return 'TASK NAME is required';
-  if (!projectDir) return 'PROJECT PATH is required';
-  if (!fs.existsSync(projectDir)) return `Project dir not found: ${projectDir}`;
+  const folderProblem = projectDirError(projectDir);
+  if (folderProblem) return folderProblem;
   if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(triggerTime)) return 'TRIGGER TIME must be HH:MM';
   if (!Array.isArray(days)) return 'DAYS must be an array';
   if (days.length === 0) {
@@ -114,7 +134,7 @@ function validateTaskInput(task, now = new Date(), { allowPast = false } = {}) {
   }
   if (!Object.hasOwn(TOOLS, tool)) return `Invalid TOOL: ${tool}`;
   const { models } = TOOLS[tool];
-  if (typeof model !== 'string' || !(models ? models.some(([id]) => id === model) : FREE_MODEL.test(model))) return 'Invalid MODEL';
+  if (typeof model !== 'string' || !FREE_MODEL.test(model) || (models && !model)) return 'Invalid MODEL';
   if (!ISOLATION_MODES.includes(isolation)) return 'Invalid ISOLATION';
   const problem = branchError(branch);
   if (problem) return problem;
@@ -242,7 +262,7 @@ function retryDelayMinutes(attempt) {
 
 module.exports = {
   TASK_PREFIX, LEGACY_TASK_NAME, SCHEDULER_LIMIT_HOURS, DEFAULT_PROMPT, WEEK_DAYS, TOOLS,
-  validateTaskInput, branchError, parseRunDate, buildToolArgs,
+  validateTaskInput, projectDirError, branchError, parseRunDate, buildToolArgs, buildPrompt,
   renderRunClaudeVbs, encodeVbs, renderPowerShellTaskScript, renderRetryScript, psScript, psSingleQuoted,
   classifyResult, retryDelayMinutes
 };

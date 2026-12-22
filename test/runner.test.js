@@ -312,4 +312,79 @@ test('a process left behind by the CLI does not block the result', async t => {
   assert.equal(await runTask('task-0001', s.options), 0);
   assert.ok(Date.now() - started < 15000);
 });
+
+test('a missing CLI is not retried', async t => {
+  const s = sandbox(t);
+  fs.writeFileSync(path.join(s.dataDir, 'settings.json'), JSON.stringify({ tools: { claude: { path: 'C:\\nope\\claude.exe' } } }));
+  s.store.writeTasks([s.task()]);
+  await runTask('task-0001', s.options);
+  assert.equal(s.store.readState('task-0001').nextRetryAt, null);
+  assert.equal(s.scheduled.at(-1)[0], 'unretry');
+});
+
+test('a project folder that is missing or relative is named in the error', async t => {
+  const s = sandbox(t);
+  s.store.writeTasks([s.task({ projectDir: path.join(s.root, 'gone'), isolation: 'none' })]);
+  await runTask('task-0001', s.options);
+  assert.match(s.store.readState('task-0001').lastError, /not found: .*gone/);
+  s.store.writeTasks([s.task({ projectDir: 'test', isolation: 'none' })]);
+  await runTask('task-0001', s.options);
+  assert.match(s.store.readState('task-0001').lastError, /full path/);
+  assert.equal(s.calls().length, 0);
+});
+
+test('a test run never writes to the fixed branch, but starts from it', async t => {
+  const s = sandbox(t, { cli: { write: 'first.txt' } });
+  s.store.writeTasks([s.task({ branch: 'my/branch', repeat: true })]);
+  await runTask('task-0001', s.options);
+  const before = s.git('rev-parse', 'my/branch');
+  s.setCli({ write: 'second.txt' });
+  await runTask('task-0001', { ...s.options, manual: true });
+  const { lastBranch } = s.store.readState('task-0001');
+  assert.match(lastBranch, /^auto\/.*-test-/);
+  assert.equal(s.git('rev-parse', 'my/branch'), before);
+  assert.equal(s.git('rev-parse', `${lastBranch}~1`), before);
+});
+
+test('a run without changes leaves no branch behind', async t => {
+  const s = sandbox(t);
+  s.store.writeTasks([s.task()]);
+  assert.equal(await runTask('task-0001', s.options), 0);
+  assert.equal(s.git('branch', '--format=%(refname:short)'), 'main');
+  const state = s.store.readState('task-0001');
+  assert.equal(state.lastBranch, '');
+  assert.equal(state.noChanges, true);
+  s.setCli({ write: 'new.txt' });
+  await runTask('task-0001', { ...s.options, manual: true });
+  assert.equal(s.store.readState('task-0001').noChanges, false);
+});
+
+test('a branch that already existed is kept even without changes', async t => {
+  const s = sandbox(t);
+  s.git('branch', 'my/branch');
+  s.store.writeTasks([s.task({ branch: 'my/branch' })]);
+  await runTask('task-0001', s.options);
+  assert.equal(s.git('branch', '--list', 'my/branch'), 'my/branch');
+});
+
+test('the safety retry is known while a task runs and forgotten when it ends', async t => {
+  const s = sandbox(t, { cli: { sleep: 800 } });
+  s.store.writeTasks([s.task()]);
+  const pending = runTask('task-0001', s.options);
+  while (!s.calls().length) await new Promise(r => setTimeout(r, 50));
+  const during = s.store.readState('task-0001');
+  assert.equal(during.status, 'running');
+  assert.ok(new Date(during.safetyRetryAt) > new Date());
+  assert.equal(during.nextRetryAt, null);
+  await pending;
+  assert.equal(s.store.readState('task-0001').safetyRetryAt, null);
+});
+
+test('an interrupted run stays in the history after the next one succeeds', async t => {
+  const s = sandbox(t);
+  s.store.writeTasks([s.task()]);
+  s.store.writeState('task-0001', { status: 'running', startedAt: '2026-12-22T05:00:00.000Z', trigger: 'schedule', attempts: 1 });
+  assert.equal(await runTask('task-0001', { ...s.options, retry: true }), 0);
+  assert.deepEqual(s.store.readState('task-0001').history.map(run => [run.ok, Boolean(run.interrupted)]), [[false, true], [true, false]]);
+});
 });

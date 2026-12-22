@@ -25,6 +25,9 @@ for (const [label, overrides, expected] of [
   ['missing name', { name: '   ' }, /TASK NAME/],
   ['missing projectDir', { projectDir: '' }, /PROJECT PATH/],
   ['non-existent dir', { projectDir: 'C:\\nonexistent\\xyz' }, /not found/],
+  ['a file instead of a folder', { projectDir: __filename }, /must be a folder/],
+  ['relative project path', { projectDir: 'test' }, /full path/],
+  ['drive-relative project path', { projectDir: 'C:test' }, /full path/],
   ['time without leading zero', { triggerTime: '5:00' }, /HH:MM/],
   ['impossible time', { triggerTime: '29:99' }, /HH:MM/],
   ['unknown day', { days: ['noday'] }, /Invalid day: noday/],
@@ -32,7 +35,8 @@ for (const [label, overrides, expected] of [
   ['daily mixed with weekdays', { days: ['daily', 'mon'] }, /either daily/],
   ['empty prompt', { prompt: ' ' }, /TASK PROMPT/],
   ['unknown tool', { tool: 'other' }, /Invalid TOOL/],
-  ['unknown claude model', { model: 'gpt' }, /Invalid MODEL/],
+  ['claude without a model', { model: '' }, /Invalid MODEL/],
+  ['unsafe claude model', { model: 'x & calc' }, /Invalid MODEL/],
   ['unsafe model for another tool', { tool: 'codex', model: 'x & calc' }, /Invalid MODEL/],
   ['one-time task without date', { days: [], runDate: null }, /RUN DATE/],
   ['impossible date', { days: [], runDate: '2026-02-31' }, /RUN DATE/],
@@ -47,6 +51,15 @@ for (const [label, overrides, expected] of [
 test('validateTaskInput: other tools accept their own or an empty model', () => {
   assert.equal(check({ tool: 'codex', model: '' }), null);
   assert.equal(check({ tool: 'gemini', model: 'gemini-2.5-flash' }), null);
+});
+
+test('validateTaskInput: claude accepts models that are not in the list', () => {
+  assert.equal(check({ model: 'claude-opus-5-6' }), null);
+});
+
+test('the claude list uses names that always mean the newest model', () => {
+  assert.deepEqual(lib.TOOLS.claude.models.map(([id]) => id), ['opus', 'sonnet', 'haiku']);
+  assert.equal(lib.TOOLS.claude.defaultModel, 'sonnet');
 });
 
 test('renderRunClaudeVbs: returns the runner exit code and forwards the retry flag', () => {
@@ -128,6 +141,16 @@ test('buildToolArgs: codex and gemini use their own non-interactive flags', () =
   const gemini = lib.buildToolArgs(validTask({ tool: 'gemini', model: 'flash' }), 'b');
   assert.ok(gemini.includes('--approval-mode=yolo'));
   assert.equal(gemini[gemini.indexOf('--model') + 1], 'flash');
+});
+
+test('buildPrompt: codex gets the run instructions with the prompt, the others separately', () => {
+  const codex = lib.buildPrompt(validTask({ tool: 'codex', prompt: 'olá' }), 'auto/x');
+  assert.match(codex, /branch auto\/x/);
+  assert.match(codex, /Do not commit/);
+  assert.match(codex, /Do not push/);
+  assert.ok(codex.endsWith('\n\nolá'));
+  assert.doesNotMatch(lib.buildPrompt(validTask({ tool: 'codex', isolation: 'none' }), ''), /Do not commit/);
+  assert.equal(lib.buildPrompt(validTask({ prompt: 'olá' }), 'auto/x'), 'olá');
 });
 
 test('DEFAULT_PROMPT: asks for direct execution, not a plan file', () => {

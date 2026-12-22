@@ -9,9 +9,11 @@ const { dateKey, isPending } = require('./schedule');
 const { createStore, acquireLock } = require('./store');
 const { createScheduler } = require('./scheduler');
 const { inspectRepo } = require('./git');
+const { resolveTool } = require('./cli');
 
 const APP_DIR = __dirname;
 const LOG_TAIL_BYTES = 64 * 1024;
+const PORT_IN_USE_EXIT_CODE = 3; // launcher.bat turns this into a message
 
 function normalizeTaskInput(body, existing, now) {
   const id = existing?.id || randomUUID();
@@ -28,7 +30,7 @@ function normalizeTaskInput(body, existing, now) {
     tool,
     model: text('model', lib.TOOLS[tool]?.defaultModel ?? ''),
     days,
-    runDate: days.length ? null : String(pick('runDate') || dateKey(tomorrow)),
+    runDate: days.length ? null : String(pick('runDate') ?? dateKey(tomorrow)),
     repeat: days.length > 0 && Boolean(pick('repeat', false)),
     isolation: text('isolation', 'worktree'),
     branch: text('branch', ''),
@@ -45,7 +47,7 @@ const WORK_KEYS = [...SCHEDULE_KEYS, 'prompt', 'projectDir', 'tool', 'branch', '
 const isBusy = state => ['running', 'waiting'].includes(state.status);
 
 const resetState = state => ({
-  ...state, status: 'pending', done: false, attempts: 0, nextRetryAt: null, branch: '',
+  ...state, status: 'pending', done: false, attempts: 0, nextRetryAt: null, safetyRetryAt: null, branch: '',
   lastError: null, lastErrorKind: null, warning: null
 });
 
@@ -77,9 +79,10 @@ async function withTaskLock(store, id, action) {
   try { return await action(); } finally { await release(); }
 }
 
-async function checkRunnable(task, now, options) {
+async function checkRunnable(store, task, now, options) {
   const error = lib.validateTaskInput(task, now, options);
   if (error) throw new Error(error);
+  resolveTool(task.tool, store.readSettings(), process.env);
   if (task.isolation === 'worktree') {
     const repo = await inspectRepo(task.projectDir);
     if (task.branch && task.branch.toLowerCase() === repo.current.toLowerCase()) {
@@ -98,12 +101,12 @@ async function saveTask(deps, body, existing, send = () => {}) {
 async function applyTask(deps, task, existing, newWork, send) {
   const { store, scheduler } = deps;
   const now = deps.now();
-  const state = store.readState(task.id);
+  const state = store.readState(task.id, { held: newWork });
   const wasEnabled = Boolean(existing) && existing.enabled !== false;
 
   if (task.enabled) {
     send('Checking the task...');
-    await checkRunnable(task, now, { allowPast: wasEnabled && same(task, existing, SCHEDULE_KEYS) });
+    await checkRunnable(store, task, now, { allowPast: wasEnabled && same(task, existing, SCHEDULE_KEYS) });
   } else {
     const error = task.name ? lib.branchError(task.branch) : 'TASK NAME is required';
     if (error) throw new Error(error);
@@ -138,7 +141,7 @@ async function applyTask(deps, task, existing, newWork, send) {
   }
   if (newWork) store.writeState(task.id, resetState(state));
   // Unscheduling also removed the retries. A run in progress writes its own state.
-  else if (!scheduled && !keepAsIs && state.nextRetryAt && !isBusy(state)) store.writeState(task.id, { ...state, nextRetryAt: null });
+  else if (!scheduled && !keepAsIs && state.nextRetryAt && !isBusy(state)) store.writeState(task.id, { ...state, nextRetryAt: null, safetyRetryAt: null });
   return task;
 }
 
@@ -188,6 +191,24 @@ function startRunnerProcess(store) {
   };
 }
 
+// The window opens at the current path, which travels in a variable so that no character needs escaping.
+// Do not set RootFolder: with MyComputer, Windows ignores the starting path.
+function pickFolder(current) {
+  const script = [
+    '[Console]::OutputEncoding = [Text.Encoding]::UTF8',
+    'Add-Type -AssemblyName System.Windows.Forms',
+    '$d = New-Object System.Windows.Forms.FolderBrowserDialog',
+    "$d.Description = 'Select project folder'",
+    '$d.SelectedPath = $env:CLAUDE_SCHEDULER_FOLDER',
+    "if ($d.ShowDialog() -eq 'OK') { [Console]::Out.Write($d.SelectedPath) }"
+  ].join('; ');
+  return new Promise(resolve => {
+    execFile('powershell.exe', ['-NoProfile', '-STA', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+      { encoding: 'utf8', windowsHide: true, env: { ...process.env, CLAUDE_SCHEDULER_FOLDER: current } },
+      (error, stdout) => resolve(error ? '' : stdout.trim()));
+  });
+}
+
 function beginSse(res) {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
@@ -213,7 +234,7 @@ function onlyThisPage(token) {
   };
 }
 
-function createApp({ store, scheduler, startRunner, ready, token = randomBytes(24).toString('hex'), now = () => new Date() }) {
+function createApp({ store, scheduler, startRunner, ready, pickFolder: pick = pickFolder, token = randomBytes(24).toString('hex'), now = () => new Date() }) {
   const deps = { store, scheduler, now };
   const app = express();
   app.use(onlyThisPage(token));
@@ -256,9 +277,12 @@ function createApp({ store, scheduler, startRunner, ready, token = randomBytes(2
   });
   app.get('/schedule.js', (req, res) => res.sendFile(path.join(APP_DIR, 'schedule.js')));
   app.get('/api/health', (req, res) => res.json({ ok: true, app: 'claude-scheduler' }));
+  const isInstalled = tool => {
+    try { return Boolean(resolveTool(tool, store.readSettings(), process.env)); } catch { return false; }
+  };
   app.get('/api/meta', (req, res) => res.json({
     defaultPrompt: lib.DEFAULT_PROMPT,
-    tools: Object.entries(lib.TOOLS).map(([id, { label, models, defaultModel }]) => ({ id, label, models, defaultModel }))
+    tools: Object.entries(lib.TOOLS).map(([id, { label, models, defaultModel }]) => ({ id, label, models, defaultModel, installed: isInstalled(id) }))
   }));
 
   app.get('/api/tasks', json(() => store.readTasks().map(task => {
@@ -304,7 +328,7 @@ function createApp({ store, scheduler, startRunner, ready, token = randomBytes(2
           await syncSchedule(deps, task, false, now());
         }
       }
-      store.writeState(task.id, { ...resetState(store.readState(task.id)), nextRetryAt });
+      store.writeState(task.id, { ...resetState(store.readState(task.id, { held: true })), nextRetryAt });
       return { ok: true, nextRetryAt };
     });
   })));
@@ -332,18 +356,12 @@ function createApp({ store, scheduler, startRunner, ready, token = randomBytes(2
     return { ok: true };
   })));
 
-  app.post('/api/browse', json(() => new Promise(resolve => {
-    const script = [
-      '[Console]::OutputEncoding = [Text.Encoding]::UTF8',
-      'Add-Type -AssemblyName System.Windows.Forms',
-      '$d = New-Object System.Windows.Forms.FolderBrowserDialog',
-      "$d.Description = 'Select project folder'",
-      "$d.RootFolder = 'MyComputer'",
-      "if ($d.ShowDialog() -eq 'OK') { [Console]::Out.Write($d.SelectedPath) }"
-    ].join('; ');
-    execFile('powershell.exe', ['-NoProfile', '-STA', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
-      { encoding: 'utf8', windowsHide: true }, (error, stdout) => resolve({ path: error ? '' : stdout.trim() }));
-  })));
+  let picking = false;
+  app.post('/api/browse', json(async req => {
+    if (picking) throw fail(409, 'The folder window is already open');
+    picking = true;
+    try { return { path: await pick(String(req.body?.path || '')) }; } finally { picking = false; }
+  }));
 
   const open = (file, args) => {
     const child = spawn(file, args, { detached: true, stdio: 'ignore' });
@@ -357,6 +375,13 @@ function createApp({ store, scheduler, startRunner, ready, token = randomBytes(2
   }));
   // mmc needs elevation, which only the shell can ask for.
   app.post('/api/open-taskschd', json(() => open('cmd.exe', ['/d', '/c', 'start', '', 'taskschd.msc'])));
+
+  // Express would answer with an HTML page that shows internal paths.
+  app.use((error, req, res, next) => {
+    if (res.headersSent) return next(error);
+    const message = error.type === 'entity.too.large' ? 'The task is too large; the limit is 1 MB' : 'Invalid request';
+    res.status(error.status || 500).json({ ok: false, error: message });
+  });
 
   return app;
 }
@@ -377,8 +402,9 @@ async function main() {
       .finally(upgraded);
   });
   listener.on('error', e => {
-    console.error(e.code === 'EADDRINUSE' ? `Port ${port} is already in use.` : e.message);
-    process.exit(1);
+    const busy = e.code === 'EADDRINUSE';
+    console.error(busy ? `Port ${port} is already in use.` : e.message);
+    process.exit(busy ? PORT_IN_USE_EXIT_CODE : 1);
   });
 }
 

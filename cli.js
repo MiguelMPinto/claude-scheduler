@@ -21,7 +21,10 @@ function resolveTool(tool, settings, env) {
   const custom = settings.tools?.[tool]?.path;
   const home = spec.homeExe && env.USERPROFILE && path.join(env.USERPROFILE, ...spec.homeExe);
   const file = custom || (home && fs.existsSync(home) ? home : findOnPath(spec.command, env));
-  if (!file || !fs.existsSync(file)) throw new Error(`${spec.label} not found${custom ? `: ${custom}` : ' in PATH'}`);
+  if (!file || !fs.existsSync(file)) {
+    // Trying again later cannot help, so the runner must not book a retry.
+    throw Object.assign(new Error(`${spec.label} not found${custom ? `: ${custom}` : ' in PATH'}`), { kind: 'missing-cli', retry: false });
+  }
   return file;
 }
 

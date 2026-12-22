@@ -38,7 +38,9 @@ async function worktreeOf(top, branch) {
   return found ? path.resolve(found.split(/\r?\n/)[0].slice('worktree '.length)) : null;
 }
 
-async function prepareWorktree({ top, branch, dir, ownedRoot }) {
+// Starts a new branch at "from", if that branch exists, or at the current commit. "base" is the commit
+// a new branch started at, or null when the branch already existed.
+async function prepareWorktree({ top, branch, from, dir, ownedRoot }) {
   await git(top, ['check-ref-format', '--branch', branch]);
   await git(top, ['worktree', 'prune']);
   const existing = await worktreeOf(top, branch);
@@ -46,12 +48,23 @@ async function prepareWorktree({ top, branch, dir, ownedRoot }) {
   if (existing) {
     // Left behind by an interrupted run of ours: carry on there. Anything else belongs to the user.
     const real = file => fs.realpathSync.native(file).toLowerCase();
-    if (real(existing).startsWith(real(ownedRoot) + path.sep)) return existing;
+    if (real(existing).startsWith(real(ownedRoot) + path.sep)) return { worktree: existing, base: null };
     throw new Error(`Branch ${branch} is already checked out in ${existing}`);
   }
-  const known = await git(top, ['branch', '--list', branch]);
-  await git(top, known ? ['worktree', 'add', dir, branch] : ['worktree', 'add', '-b', branch, dir, 'HEAD']);
-  return dir;
+  const exists = async name => Boolean(name && await git(top, ['branch', '--list', name]));
+  if (await exists(branch)) {
+    await git(top, ['worktree', 'add', dir, branch]);
+    return { worktree: dir, base: null };
+  }
+  await git(top, ['worktree', 'add', '-b', branch, dir, await exists(from) ? `refs/heads/${from}` : 'HEAD']);
+  return { worktree: dir, base: await git(dir, ['rev-parse', 'HEAD']) };
+}
+
+// Removes a branch that never got a commit of its own. Returns whether it did.
+async function dropEmptyBranch(top, branch, base) {
+  if (!base || await git(top, ['rev-parse', `refs/heads/${branch}`]) !== base) return false;
+  await git(top, ['branch', '-D', branch]);
+  return true;
 }
 
 // Explicit flags: the user's git settings may hide new files or submodule changes.
@@ -96,4 +109,4 @@ async function removeWorktree(top, dir) {
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
 }
 
-module.exports = { inspectRepo, prepareWorktree, commitAll, removeWorktree };
+module.exports = { inspectRepo, prepareWorktree, commitAll, removeWorktree, dropEmptyBranch };

@@ -66,3 +66,15 @@ test('worktrees live outside the app by default, so its CLAUDE.md is not picked 
   assert.ok(!store.worktreesDir().toLowerCase().startsWith(path.resolve(__dirname, '..').toLowerCase()));
   assert.ok(!store.worktreesDir().startsWith(dataDir));
 });
+
+test('an interrupted run shows its safety retry and enters the history once', t => {
+  const { store } = sandbox(t);
+  const later = new Date(Date.now() + 3600000).toISOString();
+  store.writeState('x', { status: 'running', startedAt: '2026-12-22T05:00:00.000Z', trigger: 'schedule', lastBranch: 'auto/x', safetyRetryAt: later, history: [] });
+  const state = store.readState('x');
+  assert.equal(state.status, 'interrupted');
+  assert.equal(state.nextRetryAt, later);
+  assert.deepEqual(state.history, [{ startedAt: '2026-12-22T05:00:00.000Z', finishedAt: null, ok: false, interrupted: true, trigger: 'schedule', branch: 'auto/x' }]);
+  store.writeState('x', state);
+  assert.equal(store.readState('x').history.length, 1);
+});

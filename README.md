@@ -37,7 +37,11 @@ powershell -ExecutionPolicy Bypass -File .\setup.ps1
 - **Every Day** ou dias da semana: nesses dias, ate correr bem uma vez. Depois para.
 - **Keep repeating after it succeeds**: continua a correr sempre nesses dias.
 
-Se uma execucao falhar, ha ate tres novas tentativas: ao fim de 15 minutos, 1 hora e 5 horas. As novas tentativas continuam na mesma branch. Se o CLI nao tiver sessao iniciada, nao ha nova tentativa: inicia sessao e volta a correr a tarefa.
+Se uma execucao falhar, ha ate tres novas tentativas: ao fim de 15 minutos, 1 hora e 5 horas. As novas tentativas continuam na mesma branch. Se o CLI nao estiver instalado ou nao tiver sessao iniciada, nao ha nova tentativa: resolve o problema e volta a correr a tarefa.
+
+Se o computador se desligar a meio, a tarefa aparece como interrompida, com a hora da proxima tentativa. Podes usar `Run Again` para nao esperar por ela.
+
+Uma execucao que nao altera nada nao deixa uma branch vazia.
 
 `Run Again` volta a ativar uma tarefa concluida ou que ja nao tem novas tentativas. Uma tarefa **Once** cuja data ja passou corre passados cerca de dois minutos. Alterar o prompt, o projeto ou o horario tem o mesmo efeito.
 
@@ -57,7 +61,9 @@ A opcao **None** corre diretamente na pasta do projeto, sem protecao. E a unica 
 
 ## Testar uma tarefa
 
-`Test Run` executa a tarefa guardada em segundo plano, sem abrir janelas, e mostra o log no fim. E uma execucao real e gasta quota, mas usa uma branch propria e nao marca a tarefa como concluida.
+`Test Run` executa a tarefa guardada em segundo plano, sem abrir janelas, e mostra o log no fim. E uma execucao real e gasta quota, mas usa sempre uma branch de teste propria e nao marca a tarefa como concluida. Se a tarefa tiver uma branch fixa, o teste parte dela sem a alterar.
+
+No Claude, `opus`, `sonnet` e `haiku` usam sempre a versao mais recente. Para outro modelo, escolhe **Other model...** e escreve o nome.
 
 ## Configuracao opcional
 
