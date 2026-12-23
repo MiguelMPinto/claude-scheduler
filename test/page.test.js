@@ -9,8 +9,8 @@ const { createDom, load, text, find, findAll } = require('./page-dom');
 const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const TOOLS = [
-  { id: 'claude', label: 'Claude Code', models: [['opus', 'Opus'], ['sonnet', 'Sonnet']], defaultModel: 'sonnet', efforts: EFFORTS, canFork: true, installed: true, version: '2.1.355', problem: null, install: { command: 'x', url: 'https://code.claude.com/docs' } },
-  { id: 'codex', label: 'Codex CLI', models: null, defaultModel: '', efforts: EFFORTS, canFork: true, installed: false, version: '', problem: 'Codex CLI is not installed.', install: { command: 'npm install -g @openai/codex', url: 'https://example.com/codex' } },
+  { id: 'claude', reportsUsage: true, label: 'Claude Code', models: [['opus', 'Opus'], ['sonnet', 'Sonnet']], defaultModel: 'sonnet', permissions: [['bypass', 'Bypass permissions', 'Never asks.'], ['auto', 'Auto', 'Decides by itself.']], efforts: EFFORTS, canFork: true, installed: true, version: '2.1.355', problem: null, install: { command: 'x', url: 'https://code.claude.com/docs' } },
+  { id: 'codex', label: 'Codex CLI', models: null, defaultModel: '', permissions: [['sandbox', 'Sandbox', 'Project folder only.'], ['auto', 'Auto', 'x']], efforts: EFFORTS, canFork: true, installed: false, version: '', problem: 'Codex CLI is not installed.', install: { command: 'npm install -g @openai/codex', url: 'https://example.com/codex' } },
   { id: 'copilot', label: 'GitHub Copilot', models: null, defaultModel: '', efforts: EFFORTS, canFork: false, installed: true, version: '1.0.0', problem: null, install: { command: 'x', url: 'https://example.com' } },
   { id: 'gemini', label: 'Gemini CLI', models: null, defaultModel: '', efforts: [], canFork: false, installed: true, version: '1.0.0', problem: null, install: { command: 'x', url: 'https://example.com' } }
 ];
@@ -488,6 +488,41 @@ test('changing the tool resets model and effort, and effort hides without option
   assert.deepEqual([p.run('taskFromForm().effort'), p.run('taskFromForm().model')], ['', '']);
 });
 
+test('the permission mode can be chosen and is explained, and each tool starts with its own', () => {
+  const p = page();
+  p.run(`setTool('claude')`);
+  assert.equal(p.run('taskFromForm().permissions'), 'bypass');
+  assert.match(text(p.$('permissionsHint')), /Never asks/);
+  p.$('permissions').value = 'auto';
+  p.$('permissions').fire('change');
+  assert.match(text(p.$('permissionsHint')), /Decides by itself/);
+  assert.equal(p.run('taskFromForm().permissions'), 'auto');
+  p.$('tool').value = 'codex';
+  p.$('tool').fire('change');
+  assert.equal(p.run('taskFromForm().permissions'), 'sandbox');
+  p.context.item = task({ permissions: 'auto' });
+  p.context.old = task({ permissions: undefined });
+  p.run('loadTask(item)');
+  assert.equal(p.run('taskFromForm().permissions'), 'auto');
+  p.run('loadTask(old)');
+  assert.equal(p.run('taskFromForm().permissions'), 'bypass');
+});
+
+test('a usage limit can be chosen only for a tool that reports the usage', () => {
+  const p = page();
+  p.run(`setTool('claude')`);
+  assert.deepEqual([p.$('usageField').hidden, p.run('taskFromForm().usageLimit')], [false, 0]);
+  p.context.item = task({ usageLimit: 90 });
+  p.run('loadTask(item)');
+  assert.equal(p.run('taskFromForm().usageLimit'), 90);
+  p.context.item = task({ usageLimit: 85 }); // set through the API
+  p.run('loadTask(item)');
+  assert.equal(p.run('taskFromForm().usageLimit'), 85);
+  p.$('tool').value = 'codex';
+  p.$('tool').fire('change');
+  assert.deepEqual([p.$('usageField').hidden, p.run('taskFromForm().usageLimit')], [true, 0]);
+});
+
 test('a task whose tool is missing keeps its values', () => {
   const p = page();
   p.context.item = task({ tool: 'codex', model: 'gpt-x', effort: 'max' });
@@ -726,7 +761,7 @@ test('saving an old task without a change sends what was stored', () => {
     p.run(`setIsolation(item.isolation === 'none' ? 'worktree' : 'none'); setIsolation(item.isolation)`);
     assert.equal(p.run('isFormChanged()'), false);
     const form = JSON.parse(JSON.stringify(p.run('taskFromForm(item)')));
-    for (const [key, value] of Object.entries(form)) assert.deepEqual(value, item[key] ?? { effort: '', context: false, github: false, session: null }[key] ?? null, key);
+    for (const [key, value] of Object.entries(form)) assert.deepEqual(value, item[key] ?? { effort: '', usageLimit: 0, permissions: item.tool === 'codex' ? 'sandbox' : 'bypass', context: false, github: false, session: null }[key] ?? null, key);
   }
   p.set({ item: task(old) }).run(`loadTask({ ...item, isolation: 'none' }); setIsolation('worktree')`);
   assert.equal(p.run('taskFromForm().github'), false);

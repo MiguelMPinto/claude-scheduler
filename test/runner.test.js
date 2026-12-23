@@ -646,16 +646,55 @@ const REPORT = jsonl([
   { type: 'result', subtype: 'success', is_error: false, result: 'Tudo feito.', total_cost_usd: 0.04, usage: { input_tokens: 10, output_tokens: 20 } }
 ]);
 
+const usageLine = (hours, week) => JSON.stringify({
+  type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: { five_hour: { utilization: hours }, seven_day: { utilization: week } } }
+});
+
+for (const [name, hours, week] of [['5-hour', 0.91, 0.2], ['weekly', 0.1, 0.9]]) {
+  test(`a run with a usage limit stops at it, keeps the work and does not try again: ${name}`, { timeout: 60000 }, async t => {
+    const s = sandbox(t, { cli: { write: 'new.txt', output: usageLine(hours, week), silent: true, sleep: 50000 } });
+    s.store.writeTasks([s.task({ usageLimit: 90 })]);
+    assert.equal(await runTask('task-0001', { ...s.options, tickMs: 100 }), 0);
+    const state = s.store.readState('task-0001');
+    assert.deepEqual([state.status, state.done, state.nextRetryAt], ['succeeded', true, null]);
+    assert.match(state.warning, new RegExp(`Stopped at 9[01]% of the ${name} limit`));
+    assert.equal(s.git('show', `${state.lastBranch}:new.txt`), 'made by agent');
+    const [call] = s.calls();
+    assert.ok(!call.args.includes('--max-turns'));
+    assert.match(call.args.join(' '), /CLAUDE_SCHEDULER_USAGE/);
+  });
+}
+
+test('a run with a usage limit that uses all its time is not a failure', async t => {
+  const s = sandbox(t, { cli: { write: 'new.txt', output: usageLine(0.5, 0.5), silent: true, sleep: 50000 } });
+  s.store.writeTasks([s.task({ usageLimit: 90 })]);
+  assert.equal(await runTask('task-0001', { ...s.options, timeoutMs: 1500, tickMs: 100 }), 0);
+  const state = s.store.readState('task-0001');
+  assert.deepEqual([state.status, state.nextRetryAt], ['succeeded', null]);
+  assert.match(state.warning, /Stopped after its longest time/);
+});
+
+test('below its usage limit a run ends by itself, and without one the usage does not matter', async t => {
+  const s = sandbox(t, { cli: { write: 'new.txt', output: usageLine(0.5, 0.89) } });
+  s.store.writeTasks([s.task({ usageLimit: 90 })]);
+  assert.equal(await runTask('task-0001', { ...s.options, tickMs: 100 }), 0);
+  assert.equal(s.store.readState('task-0001').warning, null);
+  const other = sandbox(t, { cli: { write: 'new.txt', output: usageLine(0.99, 0.99), sleep: 1000 } });
+  other.store.writeTasks([other.task()]);
+  assert.equal(await runTask('task-0001', { ...other.options, tickMs: 100 }), 0);
+  assert.equal(other.store.readState('task-0001').warning, null);
+});
+
 test('the history keeps the details of a run', async t => {
   const s = sandbox(t, { cli: { write: 'new.txt', output: REPORT } });
-  s.store.writeTasks([s.task({ effort: 'high' })]);
+  s.store.writeTasks([s.task({ effort: 'high', permissions: 'auto' })]);
   const base = s.git('rev-parse', 'HEAD');
   assert.equal(await runTask('task-0001', s.options), 0);
   const state = s.store.readState('task-0001');
   const { startedAt, finishedAt, ...run } = state.history[0];
   assert.ok(startedAt < finishedAt);
   assert.deepEqual(run, {
-    ok: true, interrupted: false, trigger: 'schedule', tool: 'claude', model: 'claude-sonnet-4-6', effort: 'high',
+    ok: true, interrupted: false, trigger: 'schedule', tool: 'claude', model: 'claude-sonnet-4-6', effort: 'high', permissions: 'auto',
     branch: state.lastBranch, base, baseBranch: 'main', existing: [], repo: null, sessionId: SID, forkedFrom: null,
     kind: null, error: null, warning: null, incomplete: false, noChanges: false, files: 1, insertions: 1, deletions: 0, commits: 1,
     tokens: { input: 10, output: 20 }, costUsd: 0.04, summary: 'Tudo feito.', logFile: state.logFile, publish: null

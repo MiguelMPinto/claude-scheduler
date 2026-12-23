@@ -31,7 +31,7 @@ const INTERRUPTED = { status: 'failed', reason: 'interrupted', message: 'Sending
 const LIGHT_RUN = ['startedAt', 'finishedAt', 'ok', 'interrupted', 'trigger', 'branch'];
 
 const INPUT_TYPES = {
-  string: ['name', 'projectDir', 'triggerTime', 'tool', 'model', 'effort', 'isolation', 'branch', 'prompt', 'runDate'],
+  string: ['name', 'projectDir', 'triggerTime', 'tool', 'model', 'effort', 'permissions', 'isolation', 'branch', 'prompt', 'runDate'],
   boolean: ['repeat', 'enabled']
 };
 
@@ -65,6 +65,9 @@ function normalizeTaskInput(body, existing, now) {
     repeat: days.length > 0 && Boolean(pick('repeat', false)),
     // Each tool has its own effort levels.
     effort: existing && tool !== existing.tool && body.effort == null ? '' : text('effort', ''),
+    // Each tool has its own modes. Without a choice it starts with its default.
+    permissions: body.permissions || (tool === existing?.tool && existing.permissions) || lib.TOOLS[tool]?.permissions[0][0] || '',
+    usageLimit: lib.TOOLS[tool]?.reportsUsage ? pick('usageLimit', 0) : 0,
     isolation,
     branch: text('branch', ''),
     prompt: String(pick('prompt', lib.DEFAULT_PROMPT)),
@@ -438,8 +441,8 @@ function createApp({
     const status = await found.get('', { load: probeTools, ttl: () => 0 });
     return {
       defaultPrompt: lib.DEFAULT_PROMPT,
-      tools: Object.entries(lib.TOOLS).map(([id, { label, models, defaultModel, efforts, canFork, install }]) => (
-        { id, label, models, defaultModel, efforts, canFork, install, ...status[id] }
+      tools: Object.entries(lib.TOOLS).map(([id, { label, models, defaultModel, efforts, permissions, canFork, reportsUsage = false, install }]) => (
+        { id, label, models, defaultModel, efforts, permissions, canFork, reportsUsage, install, ...status[id] }
       ))
     };
   }));

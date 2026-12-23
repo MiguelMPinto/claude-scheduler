@@ -393,7 +393,7 @@ test('a tool that is not installed is refused when saving and marked in the list
   assert.equal(copilot.problem, 'GitHub Copilot is not installed.');
   assert.match(copilot.install.command, /@github\/copilot/);
   assert.match(copilot.install.url, /^https:/);
-  assert.deepEqual(Object.keys(copilot).sort(), ['canFork', 'defaultModel', 'efforts', 'id', 'install', 'installed', 'label', 'models', 'problem', 'version']);
+  assert.deepEqual(Object.keys(copilot).sort(), ['canFork', 'defaultModel', 'efforts', 'id', 'install', 'installed', 'label', 'models', 'permissions', 'problem', 'reportsUsage', 'version']);
 });
 
 test('a request that is too large or malformed gets a readable error', async t => {
@@ -464,6 +464,27 @@ test('changing the tool forgets the effort of the old one, unless a new one is s
   assert.equal(await put({ name: 'New' }), 'high');
   assert.equal(await put({ tool: 'codex', model: '' }), '');
   assert.equal(await put({ tool: 'claude', model: 'sonnet', effort: 'low' }), 'low');
+});
+
+test('a task keeps its permission mode, and another tool starts with its own default', async t => {
+  const s = await server(t);
+  assert.equal((await create(s)).permissions, 'bypass');
+  const { id } = await create(s, { permissions: 'auto' });
+  const put = async body => (await s.request('PUT', `/api/tasks/${id}`, body)).task.permissions;
+  assert.equal(await put({ name: 'New' }), 'auto');
+  assert.equal(await put({ tool: 'codex', model: '' }), 'sandbox');
+  assert.equal(await put({ tool: 'claude', model: 'sonnet', permissions: 'plan' }), 'plan');
+  assert.match((await s.request('PUT', `/api/tasks/${id}`, { permissions: 'all' })).error, /Invalid PERMISSIONS/);
+});
+
+test('a task keeps its usage limit, but not with a tool that does not report the usage', async t => {
+  const s = await server(t);
+  assert.equal((await create(s)).usageLimit, 0);
+  const { id } = await create(s, { usageLimit: 90 });
+  const put = async body => (await s.request('PUT', `/api/tasks/${id}`, body)).task.usageLimit;
+  assert.equal(await put({ name: 'New' }), 90);
+  assert.match((await s.request('PUT', `/api/tasks/${id}`, { usageLimit: '90' })).error, /Invalid USAGELIMIT/);
+  assert.equal(await put({ tool: 'codex', model: '' }), 0);
 });
 
 test('a new session must exist; one that vanished later does not block a rename and can be cleared', async t => {

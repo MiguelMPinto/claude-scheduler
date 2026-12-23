@@ -45,6 +45,13 @@ const firstLine = text => String(text).trim().split(/\r?\n/)[0].slice(0, 200);
 
 // One adapter per CLI. The prompt always goes through stdin, never through the command line.
 // event() turns one line of JSON output into text for the log and collects the results in "summary".
+// Each permission mode has an id, a name and what it means when nobody is there to answer. The first is the default.
+const BYPASS = ['bypass', 'Bypass permissions', 'Never asks. It can run any command on this computer.'];
+const CLAUDE_MODES = { auto: 'auto', acceptEdits: 'acceptEdits', plan: 'plan' };
+const CODEX_MODES = {
+  sandbox: ['--sandbox', 'workspace-write'], auto: ['--approve-for-me'], 'read-only': ['--sandbox', 'read-only'],
+  bypass: ['--dangerously-bypass-approvals-and-sandbox']
+};
 const TOOLS = {
   claude: {
     label: 'Claude Code',
@@ -57,19 +64,32 @@ const TOOLS = {
       ['haiku', 'Claude Haiku, latest (Fastest)']
     ],
     defaultModel: 'sonnet',
+    permissions: [
+      BYPASS,
+      ['auto', 'Auto', 'Claude checks each action and refuses the risky ones.'],
+      ['acceptEdits', 'Accept edits', 'Edits files. Most commands are refused, so tests may not run.'],
+      ['plan', 'Plan only', 'Reads the project and writes a plan. It changes nothing.']
+    ],
     efforts: EFFORTS,
     canFork: true,
+    reportsUsage: true,
     install: { command: null, url: 'https://code.claude.com/docs' },
     blockPush: true,
-    args: ({ model, effort, note, sessionId }) => [
-      '-p', '--model', model, ...(effort ? ['--effort', effort] : []), '--dangerously-skip-permissions',
+    args: ({ model, effort, permissions, usageLimit, note, sessionId }) => [
+      '-p', '--model', model, ...(effort ? ['--effort', effort] : []),
+      ...(CLAUDE_MODES[permissions] ? ['--permission-mode', CLAUDE_MODES[permissions]] : ['--dangerously-skip-permissions']),
       '--disallowedTools', 'Bash(git push)', 'Bash(git push *)', 'PowerShell(git push)', 'PowerShell(git push *)',
       'Bash(gh pr merge *)', 'PowerShell(gh pr merge *)',
-      '--output-format', 'stream-json', '--verbose', '--max-turns', String(MAX_TURNS), '--append-system-prompt', note,
+      '--output-format', 'stream-json', '--verbose', ...(usageLimit ? [] : ['--max-turns', String(MAX_TURNS)]), '--append-system-prompt', note,
       ...(sessionId ? ['--resume', sessionId, '--fork-session'] : [])
     ],
     event: (line, summary) => {
       if (line.type === 'system' && line.subtype === 'init') Object.assign(summary, { sessionId: line.session_id, model: line.model });
+      if (line.type === 'rate_limit_event') {
+        const percent = window => Math.floor((window?.utilization || 0) * 100 + 0.001);
+        const { five_hour: hours, seven_day: week } = line.rate_limit_info.unifiedWindows;
+        summary.usage = { fiveHour: percent(hours), weekly: percent(week) };
+      }
       if (line.type === 'assistant') {
         return line.message.content.map(block => {
           if (block.type === 'text') return `${block.text}\n`;
@@ -99,6 +119,12 @@ const TOOLS = {
     command: 'codex',
     models: null,
     defaultModel: '',
+    permissions: [
+      ['sandbox', 'Sandbox', 'Changes only the project folder, without network.'],
+      ['auto', 'Auto', 'The same sandbox. An automatic review decides what may leave it.'],
+      ['read-only', 'Read only', 'Reads the project. It changes nothing.'],
+      BYPASS
+    ],
     efforts: EFFORTS,
     canFork: true,
     install: { command: 'npm install -g @openai/codex', url: 'https://github.com/openai/codex' },
@@ -106,8 +132,8 @@ const TOOLS = {
     blockPush: false,
     // It has no option for extra instructions, and its sandbox cannot write to the git data of a worktree.
     prompt: ({ note, isolated, prompt }) => withNote({ note: `${note}${isolated ? ' Do not commit: your changes are committed for you when you finish.' : ''}`, prompt }),
-    args: ({ model, effort, sessionId }) => [
-      'exec', '--json', '--skip-git-repo-check', '--sandbox', 'workspace-write',
+    args: ({ model, effort, permissions, sessionId }) => [
+      'exec', '--json', '--skip-git-repo-check', ...(CODEX_MODES[permissions] || CODEX_MODES.sandbox),
       ...(model ? ['--model', model] : []), ...(effort ? ['-c', `model_reasoning_effort=${effort}`] : []),
       ...(sessionId ? ['fork', sessionId] : []), '-'
     ],
@@ -136,6 +162,7 @@ const TOOLS = {
   copilot: {
     label: 'GitHub Copilot',
     command: 'copilot',
+    permissions: [BYPASS],
     models: null,
     defaultModel: '',
     efforts: EFFORTS,
@@ -154,6 +181,7 @@ const TOOLS = {
   antigravity: {
     label: 'Antigravity',
     command: 'agy',
+    permissions: [BYPASS],
     models: null,
     defaultModel: '',
     efforts: EFFORTS,
@@ -187,6 +215,7 @@ const TOOLS = {
   gemini: {
     label: 'Gemini CLI',
     command: 'gemini',
+    permissions: [BYPASS],
     models: null,
     defaultModel: '',
     efforts: [],
@@ -198,13 +227,17 @@ const TOOLS = {
 };
 
 function runNote(task, branch) {
-  return task.isolation === 'none'
+  const place = task.isolation === 'none'
     ? 'You are running unattended. Do not push.'
     : `You are running unattended in an isolated git worktree on branch ${branch}. Stay on this branch. Do not push or merge.`;
+  if (!task.usageLimit) return place;
+  return `${place} You are ended without warning when the 5-hour or the weekly usage reaches ${task.usageLimit} percent. `
+    + 'The file named in the environment variable CLAUDE_SCHEDULER_USAGE has the current percentages: read it between steps. '
+    + `Commit after each finished step. From ${task.usageLimit - 5} percent on, start nothing new: commit and write down what is left.`;
 }
 
 function buildToolArgs(task, branch, { sessionId = null } = {}) {
-  return TOOLS[task.tool].args({ model: task.model, effort: task.effort, note: runNote(task, branch), sessionId });
+  return TOOLS[task.tool].args({ model: task.model, effort: task.effort, permissions: task.permissions, usageLimit: task.usageLimit, note: runNote(task, branch), sessionId });
 }
 
 // The text for stdin.
@@ -290,8 +323,11 @@ function validateTaskInput(task, now = new Date(), { allowPast = false } = {}) {
 }
 
 // Tasks saved by older versions have none of these.
-function optionError({ tool, effort, context, session, github, isolation }) {
+function optionError({ tool, effort, permissions, usageLimit, context, session, github, isolation }) {
   if (effort && !TOOLS[tool].efforts.includes(effort)) return 'Invalid EFFORT';
+  if (permissions && !TOOLS[tool].permissions.some(([id]) => id === permissions)) return 'Invalid PERMISSIONS';
+  const percentage = Number.isInteger(usageLimit) && usageLimit >= 10 && usageLimit <= 95 && TOOLS[tool].reportsUsage;
+  if (usageLimit !== undefined && usageLimit !== 0 && !percentage) return 'Invalid USAGELIMIT';
   if (context !== undefined && typeof context !== 'boolean') return 'Invalid CONTEXT';
   if (session && !(SESSION_TOOLS.includes(session.tool) && UUID.test(session.id))) return 'Invalid SESSION';
   if (github !== undefined && typeof github !== 'boolean') return 'Invalid GITHUB';

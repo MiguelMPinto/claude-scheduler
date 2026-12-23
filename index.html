@@ -116,6 +116,16 @@
         </div>
       </div>
       <div id="toolStatus" class="hint" role="status"></div>
+      <div class="field">
+        <label for="permissions">Permissions</label>
+        <select id="permissions" class="input" aria-describedby="permissionsHint"></select>
+        <div id="permissionsHint" class="hint" role="status"></div>
+      </div>
+      <div class="field" id="usageField">
+        <label for="usageLimit">Work until</label>
+        <select id="usageLimit" class="input" aria-describedby="usageHint"></select>
+        <div id="usageHint" class="hint">With a percentage it works for up to 5 hours, and stops when the 5-hour or the weekly limit reaches it.</div>
+      </div>
     </fieldset>
 
     <fieldset>

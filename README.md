@@ -90,7 +90,21 @@ Podes escolher um nome de branch fixo. `main`, `master` e a branch aberta no pro
 
 A opcao **None** corre diretamente na pasta do projeto, sem protecao. E a unica opcao para pastas que nao sao repositorios git.
 
-> **Atencao:** todas as ferramentas correm sem pedir autorizacao (por exemplo, o Claude com `--dangerously-skip-permissions`). So o Codex corre na sua propria sandbox. A worktree protege a tua branch, mas nao e uma sandbox: o agente pode aceder ao resto do computador. Agenda apenas prompts em que confias.
+### Permissoes
+
+Em **Permissions** escolhes o que a ferramenta pode fazer sem ninguem a responder:
+
+| Ferramenta | Modos (o primeiro e o que vem escolhido) |
+| --- | --- |
+| Claude Code | Bypass permissions, Auto, Accept edits, Plan only |
+| Codex | Sandbox, Auto, Read only, Bypass permissions |
+| Copilot, Antigravity e Gemini | Bypass permissions |
+
+### Trabalhar ate um limite
+
+Com o Claude Code, **Work until** pode ser uma percentagem do limite de utilizacao. A execucao pode entao durar ate 5 horas e para quando o limite de 5 horas ou o semanal chega a essa percentagem. O que estiver feito fica guardado na branch. Sem percentagem, cada execucao tem no maximo 60 passos e uma hora.
+
+> **Atencao:** em **Bypass permissions** a ferramenta corre qualquer comando sem perguntar. A worktree protege a tua branch, mas nao e uma sandbox: o agente pode aceder ao resto do computador. Agenda apenas prompts em que confias.
 
 ## Historico do projeto
 
