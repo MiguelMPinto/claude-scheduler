@@ -36,7 +36,15 @@ const PROTECTED_BRANCHES = ['main', 'master', 'develop', 'trunk', 'head'];
 const ISOLATION_MODES = ['worktree', 'none'];
 const FREE_MODEL = /^$|^[A-Za-z0-9][\w.:/-]{0,79}$/;
 
+// Tools whose past sessions this app can read.
+const SESSION_TOOLS = ['claude', 'codex', 'copilot'];
+const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const withNote = ({ note, prompt }) => `${note}\n\n${prompt}`;
+const firstLine = text => String(text).trim().split(/\r?\n/)[0].slice(0, 200);
+
 // One adapter per CLI. The prompt always goes through stdin, never through the command line.
+// event() turns one line of JSON output into text for the log and collects the results in "summary".
 const TOOLS = {
   claude: {
     label: 'Claude Code',
@@ -49,26 +57,142 @@ const TOOLS = {
       ['haiku', 'Claude Haiku, latest (Fastest)']
     ],
     defaultModel: 'sonnet',
-    args: ({ model, note }) => [
-      '-p', '--model', model, '--dangerously-skip-permissions',
+    efforts: EFFORTS,
+    canFork: true,
+    install: { command: null, url: 'https://code.claude.com/docs' },
+    blockPush: true,
+    args: ({ model, effort, note, sessionId }) => [
+      '-p', '--model', model, ...(effort ? ['--effort', effort] : []), '--dangerously-skip-permissions',
       '--disallowedTools', 'Bash(git push)', 'Bash(git push *)', 'PowerShell(git push)', 'PowerShell(git push *)',
-      '--output-format', 'text', '--max-turns', String(MAX_TURNS), '--append-system-prompt', note
-    ]
+      'Bash(gh pr merge *)', 'PowerShell(gh pr merge *)',
+      '--output-format', 'stream-json', '--verbose', '--max-turns', String(MAX_TURNS), '--append-system-prompt', note,
+      ...(sessionId ? ['--resume', sessionId, '--fork-session'] : [])
+    ],
+    event: (line, summary) => {
+      if (line.type === 'system' && line.subtype === 'init') Object.assign(summary, { sessionId: line.session_id, model: line.model });
+      if (line.type === 'assistant') {
+        return line.message.content.map(block => {
+          if (block.type === 'text') return `${block.text}\n`;
+          return block.type === 'tool_use' ? `> ${block.name}\n` : '';
+        }).join('');
+      }
+      if (line.type === 'result') {
+        const { usage } = line;
+        const failed = line.is_error || line.subtype !== 'success';
+        summary.finished = true;
+        summary.text = line.result || '';
+        summary.error = failed ? line.errors?.join('\n') || line.result || line.subtype : null;
+        summary.costUsd = line.total_cost_usd ?? null;
+        if (usage) {
+          summary.tokens = {
+            input: usage.input_tokens + (usage.cache_creation_input_tokens || 0) + (usage.cache_read_input_tokens || 0),
+            output: usage.output_tokens
+          };
+        }
+        if (failed) return `${summary.error}\n`;
+      }
+      return '';
+    }
   },
   codex: {
     label: 'Codex',
     command: 'codex',
     models: null,
     defaultModel: '',
+    efforts: EFFORTS,
+    canFork: true,
+    install: { command: 'npm install -g @openai/codex', url: 'https://github.com/openai/codex' },
+    // Its sandbox has no network, and it may drop variables with KEY in their name, which would break git.
+    blockPush: false,
     // It has no option for extra instructions, and its sandbox cannot write to the git data of a worktree.
-    prompt: ({ note, isolated, prompt }) => `${note}${isolated ? ' Do not commit: your changes are committed for you when you finish.' : ''}\n\n${prompt}`,
-    args: ({ model }) => ['exec', '--skip-git-repo-check', '--sandbox', 'workspace-write', ...(model ? ['--model', model] : []), '-']
+    prompt: ({ note, isolated, prompt }) => withNote({ note: `${note}${isolated ? ' Do not commit: your changes are committed for you when you finish.' : ''}`, prompt }),
+    args: ({ model, effort, sessionId }) => [
+      'exec', '--json', '--skip-git-repo-check', '--sandbox', 'workspace-write',
+      ...(model ? ['--model', model] : []), ...(effort ? ['-c', `model_reasoning_effort=${effort}`] : []),
+      ...(sessionId ? ['fork', sessionId] : []), '-'
+    ],
+    event: (line, summary) => {
+      if (line.type === 'thread.started') summary.sessionId = line.thread_id;
+      if (line.type === 'turn.completed') {
+        // An earlier "error" may only have announced a reconnection.
+        summary.error = null;
+        summary.finished = true;
+        summary.tokens = { input: line.usage.input_tokens, output: line.usage.output_tokens };
+      }
+      if (line.type === 'turn.failed' || line.type === 'error') {
+        summary.error = line.error?.message || line.message || 'Codex reported an error';
+        return `${summary.error}\n`;
+      }
+      if (line.type !== 'item.completed') return '';
+      const { type, text, command, message } = line.item;
+      if (type === 'agent_message') {
+        summary.text = text;
+        return `${text}\n`;
+      }
+      if (type === 'command_execution') return `> ${firstLine(command)}\n`;
+      return type === 'error' ? `Warning: ${message}\n` : '';
+    }
+  },
+  copilot: {
+    label: 'GitHub Copilot',
+    command: 'copilot',
+    models: null,
+    defaultModel: '',
+    efforts: EFFORTS,
+    canFork: false,
+    install: { command: 'npm install -g @github/copilot', url: 'https://docs.github.com/en/copilot/how-tos/copilot-cli' },
+    blockPush: true,
+    prompt: withNote,
+    // No -p: with it, piped input is ignored.
+    args: ({ model, effort }) => [
+      '--allow-all', '--no-ask-user', '--no-auto-update', '--no-color',
+      '--deny-tool=shell(git push)', '--deny-tool=shell(gh pr merge)',
+      ...(model ? [`--model=${model}`] : []), ...(effort ? [`--effort=${effort}`] : [])
+    ],
+    failures: { auth: /no authentication information found/i, quota: /no quota|premium requests|AI credits/i }
+  },
+  antigravity: {
+    label: 'Antigravity',
+    command: 'agy',
+    models: null,
+    defaultModel: '',
+    efforts: EFFORTS,
+    canFork: false,
+    install: { command: null, url: 'https://antigravity.google/docs/getting-started?tab=cli' },
+    blockPush: true,
+    prompt: withNote,
+    input: text => `${JSON.stringify({ event: 'user', message: { content: text } })}\n`,
+    args: ({ model, effort }) => [
+      '--input-format', 'stream-json', '--output-format', 'stream-json', '--dangerously-skip-permissions',
+      ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : [])
+    ],
+    event: (line, summary) => {
+      if (line.event === 'init') Object.assign(summary, { sessionId: line.conversation_id, model: line.init?.model || null });
+      if (line.event === 'step_update') {
+        const { text_delta: text, tool_name: tool, state } = line.step_update;
+        return text || (tool && state === 'DONE' ? `\n> ${tool}\n` : '');
+      }
+      if (line.event === 'result') {
+        const { status, response, error, usage } = line.result;
+        summary.finished = true;
+        summary.text = response || '';
+        summary.error = status === 'SUCCESS' ? null : error?.message || (typeof error === 'string' && error) || `Antigravity ended with status ${status}`;
+        if (usage) summary.tokens = { input: usage.input_tokens, output: usage.output_tokens };
+        return summary.error ? `\n${summary.error}\n` : '\n';
+      }
+      return '';
+    },
+    failures: { auth: /authentication required/i, quota: /RESOURCE_EXHAUSTED|quota/i }
   },
   gemini: {
     label: 'Gemini CLI',
     command: 'gemini',
     models: null,
     defaultModel: '',
+    efforts: [],
+    canFork: false,
+    install: { command: 'npm install -g @google/gemini-cli', url: 'https://github.com/google-gemini/gemini-cli' },
+    blockPush: true,
     args: ({ model, note }) => ['--approval-mode=yolo', '--skip-trust', ...(model ? ['--model', model] : []), '-p', note]
   }
 };
@@ -79,13 +203,36 @@ function runNote(task, branch) {
     : `You are running unattended in an isolated git worktree on branch ${branch}. Stay on this branch. Do not push or merge.`;
 }
 
-function buildToolArgs(task, branch) {
-  return TOOLS[task.tool].args({ model: task.model, note: runNote(task, branch) });
+function buildToolArgs(task, branch, { sessionId = null } = {}) {
+  return TOOLS[task.tool].args({ model: task.model, effort: task.effort, note: runNote(task, branch), sessionId });
 }
 
-function buildPrompt(task, branch) {
-  const { prompt } = TOOLS[task.tool];
-  return prompt ? prompt({ note: runNote(task, branch), isolated: task.isolation !== 'none', prompt: task.prompt }) : task.prompt;
+// The text for stdin.
+function buildInput(task, branch, contextText = '') {
+  const { prompt: withInstructions, input } = TOOLS[task.tool];
+  const prompt = contextText ? `${contextText}\n\nTask:\n${task.prompt}` : task.prompt;
+  const text = withInstructions ? withInstructions({ note: runNote(task, branch), isolated: task.isolation !== 'none', prompt }) : prompt;
+  return input ? input(text) : text;
+}
+
+// With one of these set, as inside a git hook, every git command would work on that repository instead.
+const REPOSITORY_VARIABLE = /^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE|PREFIX|SHALLOW_FILE|GRAFT_FILE)$/i;
+const withoutRepository = env => Object.fromEntries(Object.entries(env).filter(([name]) => !REPOSITORY_VARIABLE.test(name)));
+
+const PUSH_ADDRESSES = ['https://github.com/', 'git@github.com:', 'ssh://git@github.com/', 'https://', 'ssh://', 'git@'];
+
+// Points the agent's pushes at an address that does not exist. Fetching still works.
+// It is a guard rail, not a sandbox: an agent with full permissions can undo it.
+function agentEnv(task, env) {
+  const clean = withoutRepository(env);
+  if (!TOOLS[task.tool].blockPush) return clean;
+  const first = Number(env.GIT_CONFIG_COUNT) || 0;
+  const blocked = { ...clean, GIT_CONFIG_COUNT: String(first + PUSH_ADDRESSES.length) };
+  PUSH_ADDRESSES.forEach((address, i) => {
+    blocked[`GIT_CONFIG_KEY_${first + i}`] = 'url.file:///push-disabled-by-claude-scheduler/.pushInsteadOf';
+    blocked[`GIT_CONFIG_VALUE_${first + i}`] = address;
+  });
+  return blocked;
 }
 
 // A relative path would mean one folder for the server and another for Task Scheduler.
@@ -139,7 +286,16 @@ function validateTaskInput(task, now = new Date(), { allowPast = false } = {}) {
   const problem = branchError(branch);
   if (problem) return problem;
   if (typeof prompt !== 'string' || !prompt.trim()) return 'TASK PROMPT is required';
-  return null;
+  return optionError(task);
+}
+
+// Tasks saved by older versions have none of these.
+function optionError({ tool, effort, context, session, github, isolation }) {
+  if (effort && !TOOLS[tool].efforts.includes(effort)) return 'Invalid EFFORT';
+  if (context !== undefined && typeof context !== 'boolean') return 'Invalid CONTEXT';
+  if (session && !(SESSION_TOOLS.includes(session.tool) && UUID.test(session.id))) return 'Invalid SESSION';
+  if (github !== undefined && typeof github !== 'boolean') return 'Invalid GITHUB';
+  return github && isolation === 'none' ? 'GITHUB needs a separate git branch' : null;
 }
 
 function branchError(branch) {
@@ -176,8 +332,9 @@ function encodeVbs(text) {
   return Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]);
 }
 
+// PowerShell treats the curly quotes like the straight one.
 function psSingleQuoted(value) {
-  return `'${String(value).replace(/'/g, "''")}'`;
+  return `'${String(value).replace(/['\u2018-\u201b]/g, '$&$&')}'`;
 }
 
 function psScript(lines) {
@@ -239,20 +396,25 @@ const NETWORK_FAILURE = /unable to connect|connectionrefused|ECONNREFUSED|ECONNR
 const AUTH_MESSAGE = /^(failed to authenticate\b|not logged in\b.*\/login|please run \/login|(api error: )?401 (oauth|unauthorized))/im;
 const QUOTA_MESSAGE = /^(you.ve (hit|reached|exceeded) your [\w -]*limit|claude( ai)? usage limit reached|[\w-]+ limit reached\b.*reset|api error: (429|rate limit))/im;
 
-function classifyResult({ code, output = '', timedOut = false }) {
+// "error" is what the CLI itself reported as the reason of its failure, if it can tell.
+// The start of a text, without half of a character such as an emoji at its end.
+const cut = (text, length) => text.slice(0, length).replace(/[\ud800-\udbff]$/, '');
+
+function classifyResult({ tool, code, output = '', error = null, timedOut = false, answered = true }) {
   const fail = (kind, retry = true) => ({ ok: false, kind, retry });
   if (timedOut) return fail('timeout');
   const text = output.trim();
-  if (code === 0) {
+  if (code === 0 && !error) {
     // A CLI can print a login or limit message and still exit 0. Only trust its exact messages in a
     // short output, so that a report about logins or limits is not mistaken for a failure.
     if (text.length < 300 && AUTH_MESSAGE.test(text)) return fail('auth', false);
     if (text.length < 300 && QUOTA_MESSAGE.test(text)) return fail('quota');
-    return { ok: true, kind: null, retry: false };
+    return answered ? { ok: true, kind: null, retry: false } : fail('error');
   }
-  const tail = text.slice(-2000);
-  if (AUTH_FAILURE.test(tail)) return fail('auth', false);
-  if (QUOTA_FAILURE.test(tail)) return fail('quota');
+  const tail = error || text.slice(-2000);
+  const { auth, quota } = TOOLS[tool]?.failures || {};
+  if (AUTH_FAILURE.test(tail) || auth?.test(tail)) return fail('auth', false);
+  if (QUOTA_FAILURE.test(tail) || quota?.test(tail)) return fail('quota');
   return fail(NETWORK_FAILURE.test(tail) ? 'network' : 'error');
 }
 
@@ -261,8 +423,8 @@ function retryDelayMinutes(attempt) {
 }
 
 module.exports = {
-  TASK_PREFIX, LEGACY_TASK_NAME, SCHEDULER_LIMIT_HOURS, DEFAULT_PROMPT, WEEK_DAYS, TOOLS,
-  validateTaskInput, projectDirError, branchError, parseRunDate, buildToolArgs, buildPrompt,
+  TASK_PREFIX, LEGACY_TASK_NAME, SCHEDULER_LIMIT_HOURS, DEFAULT_PROMPT, WEEK_DAYS, TOOLS, SESSION_TOOLS, UUID, PROTECTED_BRANCHES,
+  validateTaskInput, projectDirError, branchError, parseRunDate, buildToolArgs, buildInput, agentEnv, withoutRepository,
   renderRunClaudeVbs, encodeVbs, renderPowerShellTaskScript, renderRetryScript, psScript, psSingleQuoted,
-  classifyResult, retryDelayMinutes
+  classifyResult, retryDelayMinutes, cut
 };

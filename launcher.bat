@@ -11,7 +11,7 @@ set "EXIT_FILE=%TEMP%\claude-scheduler-%RANDOM%%RANDOM%.txt"
 call :is_running
 if not errorlevel 1 goto :open_browser
 
-start "Claude Scheduler Server" /min /d "%APP_DIR%" cmd /c ""%~f0" --server"
+start "Claude Scheduler Server" /min /d "%APP_DIR%" cmd /c ".\%~nx0 --server"
 
 for /l %%I in (1,1,20) do (
   call :is_running

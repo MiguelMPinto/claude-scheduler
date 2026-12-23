@@ -6,6 +6,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import schedulerModule from './scheduler.js';
 
 const appDir = import.meta.dirname;
 const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'scheduler-e2e-')));
@@ -41,11 +42,12 @@ const fake = path.join(root, 'fake-cli.js');
 fs.writeFileSync(mode, 'ok');
 fs.writeFileSync(fake, `
 const fs = require('fs');
+if (process.argv[2] === '--version') { console.log('fake 1.2.3'); process.exit(0); }
 let prompt = '';
 process.stdin.setEncoding('utf8').on('data', d => { prompt += d; }).on('end', () => {
   fs.writeFileSync('result.txt', prompt);
   if (fs.readFileSync(${JSON.stringify(mode)}, 'utf8') === 'fail') { console.log('boom'); process.exit(7); }
-  setTimeout(() => console.log('finished'), 1000);
+  setTimeout(() => console.log('{"type":"result","subtype":"success","result":"finished"}'), 1000);
 });`);
 fs.writeFileSync(path.join(data, 'settings.json'), JSON.stringify({ worktreesDir: path.join(root, 'worktrees'), tools: { claude: { path: fake } } }));
 git('init', '-q', '-b', 'main');
@@ -90,6 +92,8 @@ if ($t) { $i = $t | Get-ScheduledTaskInfo
   return out ? JSON.parse(out) : null;
 }
 
+const listed = async name => (await schedulerModule.createScheduler({ vbsPath: id => id }).list()).find(entry => entry.name === name);
+
 async function untilResult(name) {
   for (let i = 0; i < 120; i++) {
     const task = await windowsTask(name);
@@ -110,13 +114,16 @@ try {
   }
   // A time two hours ago, so nothing starts by itself during the test.
   const time = new Date(Date.now() - 2 * 3600000).toTimeString().slice(0, 5);
-  const input = { name: 'E2E', projectDir: repo, triggerTime: time, days: ['daily'], prompt: 'Olá, correção não' };
+  const input = { name: 'E2E', projectDir: repo, triggerTime: time, days: ['daily'], prompt: 'Olá, correção não', github: false, context: false };
   const task = await api('POST', '/api/tasks', input);
   created.push(task.taskSchedulerName);
 
   const registered = await windowsTask(task.taskSchedulerName);
   assert.equal(registered.next, time);
   assert.match(registered.boundary, /T\d\d:\d\d:\d\d$/);
+  const entry = await listed(task.taskSchedulerName);
+  assert.equal(new Date(entry.nextRun).toTimeString().slice(0, 5), time);
+  assert.deepEqual([entry.state, entry.lastRun, entry.lastResult], ['Ready', null, null]);
   step('registered at the right local time, without a UTC offset');
 
   await ps(`Start-ScheduledTask -TaskName '${task.taskSchedulerName}'`);
@@ -131,6 +138,9 @@ try {
   assert.equal(finished.result, 0);
   assert.equal(finished.state, 'Disabled');
   assert.equal(await windowsTask(`${task.taskSchedulerName}-retry1`), null);
+  const entryAfter = await listed(task.taskSchedulerName);
+  assert.deepEqual([entryAfter.state, entryAfter.lastResult], ['Disabled', 0]);
+  assert.ok(new Date(entryAfter.lastRun) > began - 60000);
   step('a finished task stops waking the computer');
 
   fs.writeFileSync(mode, 'fail');

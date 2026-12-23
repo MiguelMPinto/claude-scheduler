@@ -27,11 +27,15 @@ Flow: Task Scheduler -> `wscript //B run-claude-<id>.vbs` (hidden, returns the e
 - **`schedule.js`**: date logic shared by the page, the server and the tests. Local time only.
 - **`store.js`**: `tasks.json` (written only by the server), `state/<id>.json` (run state), and locks. All writes are atomic.
 - **`git.js`**: worktree creation, commit and removal.
-- **`cli.js`**: finds and runs a CLI, time limit, keep-awake helper.
+- **`cli.js`**: finds and runs a CLI, time limit, keep-awake helper. A tool is installed only if `--version` works.
+- **`output.js`**: turns the structured output of a CLI into log text, final answer, tokens and session id.
+- **`sessions.js`**: past CLI sessions, recent projects, and the project history added before the prompt.
+- **`github.js`**: every push, pull request and check. The only module that calls `gh`.
+- **`folders.js`**: read-only folder lists for the picker. Folder names only.
 - **`scheduler.js`**: every Task Scheduler call.
 - **`runner.js`**: one run of one task.
 - **`app.js`**: HTTP API, migration from older versions.
-- **`index.html`**: single-page UI, no build step.
+- **`index.html`**, **`page.css`**, **`page.js`**, **`picker.js`**: single-page UI, no build step. `tools/make-icon.js` writes `icon.ico`.
 
 ## Behaviour to preserve
 
@@ -46,9 +50,19 @@ Flow: Task Scheduler -> `wscript //B run-claude-<id>.vbs` (hidden, returns the e
 - An interrupted run is added to the history by `readState`. Pass `held: true` when you hold the task lock.
 - `StartBoundary` must have no UTC offset, or runs shift by an hour when the clocks change.
 - The VBS file must stay UTF-16LE with BOM, or paths with accents break.
-- API requests need a local `Host`; writes also need the page token (`X-Scheduler-Token`).
+- API requests need a local `Host`; writes, and reads that open a folder or start programs (`TOKEN_ROUTES`), also need the page token (`X-Scheduler-Token`).
+- The page has no inline scripts or styles; its security policy blocks them.
+- Only `github.js` pushes: the run's own branch, after a successful run or when the user asks. Never force, never merge.
+- At the end of a run: save the result, then change the schedule, then publish. Ending at any point may leave one start too many, never a promised retry that Windows lacks. A problem with the log, the schedule or publishing never changes the result.
+- `existing` in a run holds the commits of its branch that were in the repository before it (`takeSnapshot`, `commitsFromBefore`). Publishing asks before it sends any that are not on GitHub. If they cannot be worked out, it asks.
+- Run git, gh and version checks through `runProgram`. It also ends what a hanging hook started, and never kills a program that has already ended.
+- Missing `github` or `context` in a task means off.
+- Never put the prompt, task name, local paths or log in a commit, branch or pull request.
+- Resume sessions only by forking.
+- One server per data folder (`main` holds a lock). Saving a task sends the `revision` that the form showed, and an older one is refused.
+- When a task is saved: book it in Windows, store it, reset its state, then remove its old retries.
 - Local data (`tasks.json`, `state/`, `logs/`, `*.vbs`, `settings.json`) is git-ignored. The repository is public.
 
 ## Testing
 
-Tests use real temporary git repositories and `test/helpers/fake-cli.js`. Write the failing test first. Changes to PowerShell or VBS rendering also need `npm run test:e2e`.
+Tests use real temporary git repositories, `test/helpers/fake-cli.js` and a fake `gh`; they must not depend on the tools or accounts of the computer. `npm test` needs Node 22 or later. Write the failing test first. Changes to PowerShell or VBS rendering also need `npm run test:e2e`. GitHub runs `npm test` on every pull request (`.github/workflows/ci.yml`).

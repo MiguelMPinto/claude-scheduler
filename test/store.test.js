@@ -57,6 +57,11 @@ test('a damaged state file is set aside instead of blocking every task', t => {
   fs.writeFileSync(path.join(dataDir, 'state', 'x.json'), Buffer.alloc(20));
   assert.equal(store.readState('x').status, 'pending');
   assert.ok(fs.readdirSync(path.join(dataDir, 'state')).some(f => f.includes('damaged')));
+  // The task may have finished already, so the user must know until there is a new record.
+  assert.match(store.readState('x').warning, /record of this task was damaged/i);
+  store.writeState('x', { status: 'succeeded', warning: null });
+  assert.equal(store.readState('x').warning, null);
+  assert.equal(store.readState('never-ran').warning, undefined);
 });
 
 test('worktrees live outside the app by default, so its CLAUDE.md is not picked up', t => {
@@ -77,4 +82,70 @@ test('an interrupted run shows its safety retry and enters the history once', t 
   assert.deepEqual(state.history, [{ startedAt: '2026-12-22T05:00:00.000Z', finishedAt: null, ok: false, interrupted: true, trigger: 'schedule', branch: 'auto/x' }]);
   store.writeState('x', state);
   assert.equal(store.readState('x').history.length, 1);
+});
+
+test('sending to GitHub that was cut short is read as failed, and the result stays', async t => {
+  const { store } = sandbox(t);
+  const run = publish => ({ startedAt: '2026-12-22T05:00:00.000Z', finishedAt: '2026-12-22T05:10:00.000Z', ok: true, publish });
+  const publishing = { status: 'publishing', reason: null, message: null, files: [], branch: 'auto/x' };
+  store.writeState('x', { status: 'succeeded', done: true, history: [run(null), run(publishing)] });
+  const release = await acquireLock(store.taskKey('x'));
+  assert.equal(store.readState('x').history[1].publish.status, 'publishing');
+  assert.equal(store.readState('x', { held: true }).history[1].publish.status, 'failed');
+  await release();
+  const state = store.readState('x');
+  assert.equal(state.done, true);
+  assert.equal(state.status, 'succeeded');
+  assert.equal(state.history[0].publish, null);
+  assert.deepEqual(state.history[1].publish, { ...publishing, status: 'failed', reason: 'interrupted', message: 'Sending to GitHub was interrupted.' });
+});
+
+test('files with a byte order mark are read', t => {
+  const { store, dataDir } = sandbox(t);
+  const save = (name, value, encoding) => {
+    fs.mkdirSync(path.dirname(path.join(dataDir, name)), { recursive: true });
+    fs.writeFileSync(path.join(dataDir, name), `\ufeff${JSON.stringify(value)}`, encoding);
+  };
+  for (const encoding of ['utf8', 'utf16le']) {
+    save('tasks.json', [{ id: 'x', name: 'João' }], encoding);
+    save('settings.json', { worktreesDir: 'C:\\w' }, encoding);
+    save('state/x.json', { status: 'succeeded', done: true }, encoding);
+    assert.equal(store.readTasks()[0].name, 'João');
+    assert.equal(store.worktreesDir(), 'C:\\w');
+    assert.equal(store.readState('x').done, true);
+  }
+});
+
+test('a file in use is read again, then reported, and never set aside', t => {
+  const { store, dataDir } = sandbox(t);
+  store.writeState('x', { status: 'succeeded', done: true });
+  const { readFileSync } = fs;
+  let failures = 3;
+  t.mock.method(fs, 'readFileSync', (...args) => {
+    if (String(args[0]).endsWith('x.json') && failures-- > 0) throw Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' });
+    return readFileSync(...args);
+  });
+  assert.equal(store.readState('x').done, true);
+  failures = Infinity;
+  assert.throws(() => store.readState('x'), /Cannot read x\.json: EBUSY/);
+  assert.deepEqual(fs.readdirSync(path.join(dataDir, 'state')), ['x.json']);
+});
+
+test('a wrong entry in tasks.json is named', t => {
+  const { store } = sandbox(t);
+  const good = { id: 'one' };
+  for (const [tasks, message] of [[[good, null], /entry 2 is not a task/], [[{ name: 'x' }], /entry 1 is not a task/], [[good, { id: '..\\..\\x' }], /entry 2 is not a task/], [[good, good], /entry 2 has the same id/], [{}, /not a list/]]) {
+    store.writeTasks(tasks);
+    assert.throws(() => store.readTasks(), message);
+  }
+});
+
+test('wrong entries in a history are left out', t => {
+  const { store } = sandbox(t);
+  const run = { startedAt: 'x', ok: true };
+  for (const [history, expected] of [[[null, run, 3], [run]], [null, []], [{}, []]]) {
+    fs.mkdirSync(path.dirname(store.taskKey('one')), { recursive: true });
+    fs.writeFileSync(store.taskKey('one'), JSON.stringify({ status: 'succeeded', history }));
+    assert.deepEqual(store.readState('one').history, expected);
+  }
 });

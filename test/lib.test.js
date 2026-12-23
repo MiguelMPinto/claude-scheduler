@@ -126,31 +126,121 @@ test('retryDelayMinutes: backs off and then gives up', () => {
   assert.deepEqual([1, 2, 3, 4].map(lib.retryDelayMinutes), [15, 60, 300, null]);
 });
 
-test('buildToolArgs: claude runs once, unattended, and may not push', () => {
-  const args = lib.buildToolArgs(validTask(), 'auto/x');
-  assert.equal(args[0], '-p');
-  assert.equal(args[args.indexOf('--model') + 1], 'claude-sonnet-4-6');
-  assert.ok(args.includes('--dangerously-skip-permissions'));
-  assert.ok(args.includes('Bash(git push *)'));
-  assert.ok(!args.includes('--permission-mode'));
+const SID = '0ebe83b5-612e-443f-aac2-9e951c7e9e82';
+const NOTE = 'You are running unattended in an isolated git worktree on branch auto/x. Stay on this branch. Do not push or merge.';
+const DENIED = ['Bash(git push)', 'Bash(git push *)', 'PowerShell(git push)', 'PowerShell(git push *)', 'Bash(gh pr merge *)', 'PowerShell(gh pr merge *)'];
+const CLAUDE = ['--dangerously-skip-permissions', '--disallowedTools', ...DENIED, '--output-format', 'stream-json', '--verbose', '--max-turns', '60', '--append-system-prompt', NOTE];
+const CODEX = ['exec', '--json', '--skip-git-repo-check', '--sandbox', 'workspace-write'];
+const COPILOT = ['--allow-all', '--no-ask-user', '--no-auto-update', '--no-color', '--deny-tool=shell(git push)', '--deny-tool=shell(gh pr merge)'];
+const AGY = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--dangerously-skip-permissions'];
+for (const [label, task, sessionId, expected] of [
+  ['claude', { model: 'opus' }, null, ['-p', '--model', 'opus', ...CLAUDE]],
+  ['claude with effort', { model: 'opus', effort: 'max' }, null, ['-p', '--model', 'opus', '--effort', 'max', ...CLAUDE]],
+  ['claude fork', { model: 'opus' }, SID, ['-p', '--model', 'opus', ...CLAUDE, '--resume', SID, '--fork-session']],
+  ['codex', { tool: 'codex', model: '' }, null, [...CODEX, '-']],
+  ['codex with effort', { tool: 'codex', model: 'gpt-6', effort: 'high' }, null, [...CODEX, '--model', 'gpt-6', '-c', 'model_reasoning_effort=high', '-']],
+  ['codex fork', { tool: 'codex', model: 'gpt-6' }, SID, [...CODEX, '--model', 'gpt-6', 'fork', SID, '-']],
+  ['copilot', { tool: 'copilot', model: '' }, null, COPILOT],
+  ['copilot with effort', { tool: 'copilot', model: 'gpt-6', effort: 'low' }, null, [...COPILOT, '--model=gpt-6', '--effort=low']],
+  ['antigravity', { tool: 'antigravity', model: '' }, null, AGY],
+  ['antigravity with effort', { tool: 'antigravity', model: 'gemini-3', effort: 'low' }, null, [...AGY, '--model', 'gemini-3', '--effort', 'low']],
+  ['gemini', { tool: 'gemini', model: 'flash' }, null, ['--approval-mode=yolo', '--skip-trust', '--model', 'flash', '-p', NOTE]]
+]) test(`buildToolArgs: ${label}`, () => {
+  const args = lib.buildToolArgs(validTask({ prompt: 'SECRET PROMPT', ...task }), 'auto/x', { sessionId });
+  assert.deepEqual(args, expected);
+  // npm installs .cmd files, and cmd.exe has no safe escape for these.
+  assert.ok(!args.some(arg => /["%\r\n]/.test(arg)));
 });
 
-test('buildToolArgs: codex and gemini use their own non-interactive flags', () => {
-  const codex = lib.buildToolArgs(validTask({ tool: 'codex', model: '' }), 'b');
-  assert.deepEqual(codex, ['exec', '--skip-git-repo-check', '--sandbox', 'workspace-write', '-']);
-  const gemini = lib.buildToolArgs(validTask({ tool: 'gemini', model: 'flash' }), 'b');
-  assert.ok(gemini.includes('--approval-mode=yolo'));
-  assert.equal(gemini[gemini.indexOf('--model') + 1], 'flash');
+test('buildInput: without history, claude and gemini get exactly the prompt', () => {
+  for (const tool of ['claude', 'gemini']) assert.equal(lib.buildInput(validTask({ tool, prompt: '/olá\n' }), 'auto/x'), '/olá\n');
 });
 
-test('buildPrompt: codex gets the run instructions with the prompt, the others separately', () => {
-  const codex = lib.buildPrompt(validTask({ tool: 'codex', prompt: 'olá' }), 'auto/x');
-  assert.match(codex, /branch auto\/x/);
-  assert.match(codex, /Do not commit/);
-  assert.match(codex, /Do not push/);
-  assert.ok(codex.endsWith('\n\nolá'));
-  assert.doesNotMatch(lib.buildPrompt(validTask({ tool: 'codex', isolation: 'none' }), ''), /Do not commit/);
-  assert.equal(lib.buildPrompt(validTask({ prompt: 'olá' }), 'auto/x'), 'olá');
+test('buildInput: codex and copilot get the run instructions before the prompt', () => {
+  const codex = lib.buildInput(validTask({ tool: 'codex', prompt: 'olá' }), 'auto/x');
+  assert.equal(codex, `${NOTE} Do not commit: your changes are committed for you when you finish.\n\nolá`);
+  assert.doesNotMatch(lib.buildInput(validTask({ tool: 'codex', isolation: 'none' }), ''), /Do not commit/);
+  assert.equal(lib.buildInput(validTask({ tool: 'copilot', prompt: 'olá' }), 'auto/x'), `${NOTE}\n\nolá`);
+});
+
+test('buildInput: antigravity gets one JSON line', () => {
+  const input = lib.buildInput(validTask({ tool: 'antigravity', prompt: 'olá\n"x"' }), 'auto/x');
+  assert.equal(input.indexOf('\n'), input.length - 1);
+  assert.deepEqual(JSON.parse(input), { event: 'user', message: { content: `${NOTE}\n\nolá\n"x"` } });
+});
+
+test('buildInput: the history comes before the task', () => {
+  assert.equal(lib.buildInput(validTask({ prompt: 'olá' }), 'auto/x', 'HISTORY'), 'HISTORY\n\nTask:\nolá');
+  assert.equal(lib.buildInput(validTask({ tool: 'copilot', prompt: 'olá' }), 'auto/x', 'HISTORY'), `${NOTE}\n\nHISTORY\n\nTask:\nolá`);
+});
+
+test('agentEnv: disables push addresses for every tool except codex', () => {
+  const env = lib.agentEnv(validTask(), { A: '1', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'x.y', GIT_CONFIG_VALUE_0: 'z' });
+  assert.equal(env.A, '1');
+  assert.equal(env.GIT_CONFIG_KEY_0, 'x.y');
+  assert.equal(env.GIT_CONFIG_COUNT, '7');
+  assert.equal(env.GIT_CONFIG_KEY_1, 'url.file:///push-disabled-by-claude-scheduler/.pushInsteadOf');
+  assert.deepEqual([1, 2, 3, 4, 5, 6].map(i => env[`GIT_CONFIG_VALUE_${i}`]),
+    ['https://github.com/', 'git@github.com:', 'ssh://git@github.com/', 'https://', 'ssh://', 'git@']);
+  const plain = { A: '1' };
+  assert.deepEqual(lib.agentEnv(validTask({ tool: 'codex' }), plain), plain);
+  assert.equal(lib.agentEnv(validTask({ tool: 'gemini' }), plain).GIT_CONFIG_COUNT, '6');
+  assert.deepEqual(plain, { A: '1' });
+});
+
+test('agentEnv: another repository in the environment is never passed on', () => {
+  const env = { A: '1', GIT_DIR: 'x', git_work_tree: 'x', GIT_INDEX_FILE: 'x', GIT_COMMON_DIR: 'x', GIT_OBJECT_DIRECTORY: 'x', GIT_SSH_COMMAND: 'ssh' };
+  assert.deepEqual(lib.agentEnv(validTask({ tool: 'codex' }), env), { A: '1', GIT_SSH_COMMAND: 'ssh' });
+  assert.equal(lib.agentEnv(validTask(), env).GIT_DIR, undefined);
+});
+
+test('classifyResult: exit 0 without an answer is a failure, but a login message still counts', () => {
+  assert.deepEqual(lib.classifyResult({ tool: 'gemini', code: 0, answered: false }), { ok: false, kind: 'error', retry: true });
+  assert.equal(lib.classifyResult({ tool: 'claude', code: 0, output: 'Not logged in · Please run /login', answered: false }).kind, 'auth');
+});
+
+test('cut: never leaves half a character', () => {
+  assert.equal(lib.cut('ab😀', 3), 'ab');
+  assert.equal(lib.cut('ab😀', 4), 'ab😀');
+});
+
+test('validateTaskInput: effort, context, session and github', () => {
+  const session = { tool: 'codex', id: SID };
+  assert.equal(check({ effort: 'xhigh', context: true, session, github: true }), null);
+  assert.equal(check({ effort: '', context: false, session: null, github: false, isolation: 'none' }), null);
+  for (const [overrides, expected] of [
+    [{ effort: 'ultra' }, 'Invalid EFFORT'], [{ tool: 'gemini', model: '', effort: 'low' }, 'Invalid EFFORT'],
+    [{ context: 'yes' }, 'Invalid CONTEXT'], [{ github: 1 }, 'Invalid GITHUB'],
+    [{ session: 'x' }, 'Invalid SESSION'], [{ session: { tool: 'gemini', id: SID } }, 'Invalid SESSION'],
+    [{ session: { tool: 'claude', id: '../x' } }, 'Invalid SESSION'], [{ session: { tool: 'claude' } }, 'Invalid SESSION'],
+    [{ github: true, isolation: 'none' }, 'GITHUB needs a separate git branch']
+  ]) assert.equal(check(overrides), expected);
+});
+
+test('every tool says how to install it', () => {
+  assert.deepEqual(Object.keys(lib.TOOLS), ['claude', 'codex', 'copilot', 'antigravity', 'gemini']);
+  for (const { install, efforts, canFork } of Object.values(lib.TOOLS)) {
+    assert.match(install.url, /^https:\/\//);
+    assert.ok(Array.isArray(efforts));
+    assert.equal(typeof canFork, 'boolean');
+  }
+});
+
+test('classifyResult: an error reported by the CLI is a failure even with exit code 0', () => {
+  const kind = (error, extra) => lib.classifyResult({ tool: 'claude', code: 0, output: '', error, ...extra });
+  assert.deepEqual(kind('Reached maximum number of turns (60)'), { ok: false, kind: 'error', retry: true });
+  assert.equal(kind("You've hit your session limit · resets 3pm").kind, 'quota');
+  // The error decides, not what the agent happened to write about.
+  assert.equal(kind('Something broke', { output: 'fixed the "not logged in" page' }).kind, 'error');
+});
+
+test('classifyResult: failure messages of copilot and antigravity', () => {
+  const kind = (tool, output) => lib.classifyResult({ tool, code: 1, output }).kind;
+  assert.equal(kind('copilot', 'Error: No authentication information found.'), 'auth');
+  assert.equal(kind('copilot', 'You have no quota left'), 'quota');
+  assert.equal(kind('antigravity', 'authentication required'), 'auth');
+  assert.equal(kind('antigravity', 'RESOURCE_EXHAUSTED'), 'quota');
+  assert.equal(kind('claude', 'authentication required'), 'error');
 });
 
 test('DEFAULT_PROMPT: asks for direct execution, not a plan file', () => {
@@ -178,4 +268,26 @@ test('the VBS runs paths with percent signs and accents and returns the exit cod
   const { status } = spawnSync('wscript.exe', ['//B', '//Nologo', vbs, 'retry'], { timeout: 20000 });
   assert.equal(status, 7);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(data, 'args.json'), 'utf8')), ['id-1', '--data', data, '--retry']);
+});
+
+test('scheduler.list: local times become ISO, and a task that never ran has no last run', async () => {
+  const { createScheduler } = require('../scheduler');
+  let script;
+  const answer = [
+    { name: 'Claude-Auto-1', state: 'Ready', nextRun: '2026-12-23T05:00:00', lastRun: '2026-12-22T05:00:01', lastResult: 7 },
+    { name: 'Claude-Auto-2', state: 'Ready', nextRun: null, lastRun: '1999-11-30T00:00:00', lastResult: 267011 },
+    { name: 'Claude-Auto-3', state: 'Disabled', nextRun: null, lastRun: null, lastResult: null }
+  ];
+  const { list } = createScheduler({ vbsPath: id => id, run: async text => { script = text; return JSON.stringify(answer); } });
+  assert.deepEqual(await list(), [
+    { name: 'Claude-Auto-1', state: 'Ready', nextRun: new Date(2026, 11, 23, 5, 0).toISOString(), lastRun: new Date(2026, 11, 22, 5, 0, 1).toISOString(), lastResult: 7 },
+    { name: 'Claude-Auto-2', state: 'Ready', nextRun: null, lastRun: null, lastResult: null },
+    { name: 'Claude-Auto-3', state: 'Disabled', nextRun: null, lastRun: null, lastResult: null }
+  ]);
+  assert.match(script, /Get-ScheduledTaskInfo/);
+});
+
+test('psSingleQuoted: PowerShell also ends a string at a curly quote', () => {
+  assert.equal(lib.psSingleQuoted("a'b"), "'a''b'");
+  for (const quote of ['\u2018', '\u2019', '\u201a', '\u201b']) assert.equal(lib.psSingleQuoted(`a${quote}b`), `'a${quote}${quote}b'`);
 });

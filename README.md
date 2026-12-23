@@ -1,19 +1,22 @@
 # Claude Scheduler
 
-Aplicacao local para Windows que agenda tarefas para CLIs de IA (Claude Code, Codex, Gemini CLI) com o Windows Task Scheduler. Serve para usar a quota dos planos em horas em que nao estas a trabalhar.
+Aplicacao local para Windows que agenda tarefas para CLIs de IA (Claude Code, Codex, GitHub Copilot, Antigravity, Gemini CLI) com o Windows Task Scheduler. Serve para usar a quota dos planos em horas em que nao estas a trabalhar.
 
 ## O que faz
 
-- Cria tarefas com nome, projeto, ferramenta, modelo, dias ou data, hora e prompt.
+- Cria tarefas com nome, projeto, ferramenta, modelo, esforco, dias ou data, hora e prompt.
 - Executa o prompt diretamente, numa so fase e sem pedir confirmacoes.
 - Trabalha numa branch separada, numa worktree propria. A tua pasta e a tua branch atual nao sao alteradas.
 - Marca a tarefa como concluida quando corre bem e volta a tentar quando falha.
-- Mostra a agenda, um calendario com as execucoes previstas e reais, e o ultimo resultado de cada tarefa.
+- Pode dar ao agente o historico do projeto e continuar uma sessao anterior.
+- Envia o resultado para o GitHub num pull request e mostra se os testes de la passaram. Nunca faz merge.
+- Mostra a agenda, um calendario com as execucoes previstas e reais, e os detalhes de cada execucao: duracao, ficheiros alterados, commits, tokens e resposta final.
 
 ## Requisitos
 
 - Windows, Node.js 20.11 ou superior e git.
-- Pelo menos um CLI instalado e com sessao iniciada: `claude`, `codex` ou `gemini`.
+- Pelo menos um dos CLIs em baixo, instalado e com sessao iniciada.
+- Opcional, para enviar o resultado para o GitHub: [GitHub CLI](https://cli.github.com) com `gh auth login` feito.
 
 ## Instalar e arrancar
 
@@ -30,6 +33,36 @@ O launcher arranca o servidor, se ainda nao estiver ativo, e abre `http://127.0.
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\setup.ps1
 ```
+
+### Depois de atualizar a aplicacao
+
+1. Fecha a janela **Claude Scheduler Server**, que esta minimizada na barra de tarefas. Sem isto, continua a correr a versao antiga.
+2. Corre `npm install` e abre a aplicacao outra vez.
+3. Corre o `setup.ps1` outra vez, para o atalho ficar com o icone novo.
+
+Um atalho afixado na barra de tarefas tem de ser afixado de novo.
+
+## Ferramentas
+
+| Ferramenta | Comando | Como instalar | Testada com o CLI real |
+|---|---|---|---|
+| Claude Code | `claude` | [Documentacao](https://code.claude.com/docs) | Sim |
+| Codex | `codex` | `npm install -g @openai/codex` | Sim |
+| GitHub Copilot | `copilot` | `npm install -g @github/copilot` | Nao |
+| Antigravity | `agy` | [Documentacao](https://antigravity.google/docs/getting-started?tab=cli) | Nao |
+| Gemini CLI | `gemini` | `npm install -g @google/gemini-cli` | Nao |
+
+As que nao foram testadas seguem apenas a documentacao oficial. Faz um `Test Run` antes de confiares nelas.
+
+A pagina mostra que ferramentas estao instaladas. Depois de instalares uma, usa `Check again`. Se continuar a nao aparecer, fecha e volta a abrir o scheduler. O Antigravity precisa do seu CLI, que e separado do editor.
+
+O **esforco** diz quanto o modelo deve pensar. Vazio usa o valor normal do CLI. Mais esforco gasta mais quota, e nem todos os modelos aceitam todos os niveis. O Gemini CLI nao tem esta opcao.
+
+## Escolher o projeto
+
+`Choose folder` abre a lista de pastas, com os projetos recentes e uma marca nas pastas que sao repositorios git. Tambem podes escrever ou colar o caminho, incluindo o de uma pasta de rede (`\\servidor\partilha`).
+
+A lista mostra so pastas, nunca ficheiros, e no maximo 1000 de cada vez. As pastas escondidas sao reconhecidas pelo nome (por exemplo `.cache` ou `AppData`), por isso algumas podem aparecer na mesma.
 
 ## Quando corre uma tarefa
 
@@ -57,7 +90,50 @@ Podes escolher um nome de branch fixo. `main`, `master` e a branch aberta no pro
 
 A opcao **None** corre diretamente na pasta do projeto, sem protecao. E a unica opcao para pastas que nao sao repositorios git.
 
-> **Atencao:** o Claude corre com `--dangerously-skip-permissions` e o Gemini com `--approval-mode=yolo`. A worktree protege a tua branch, mas nao e uma sandbox: o agente pode aceder ao resto do computador. Agenda apenas prompts em que confias.
+> **Atencao:** todas as ferramentas correm sem pedir autorizacao (por exemplo, o Claude com `--dangerously-skip-permissions`). So o Codex corre na sua propria sandbox. A worktree protege a tua branch, mas nao e uma sandbox: o agente pode aceder ao resto do computador. Agenda apenas prompts em que confias.
+
+## Historico do projeto
+
+Com **Include recent project history**, o agente recebe antes do prompt um resumo curto dos commits recentes e das execucoes anteriores da aplicacao nesse projeto. Gasta mais alguns tokens. Se o prompt comecar por `/`, o resumo nao e enviado, para os comandos continuarem a funcionar.
+
+Podes tambem escolher uma sessao anterior desse projeto, do Claude Code, do Codex ou do Copilot:
+
+- **Mesma ferramenta, no Claude e no Codex**: continua a partir de uma copia. A sessao original nao muda. Sessoes longas gastam mais quota.
+- **Outros casos**: o agente recebe um excerto da conversa.
+
+O que e enviado a quem:
+
+- O texto de uma sessao so chega a outra empresa se escolheres essa sessao numa tarefa de outra ferramenta. A pagina avisa.
+- As respostas finais de execucoes anteriores so sao enviadas a ferramenta que as escreveu. As outras recebem apenas data, ferramenta, resultado, branch e pull request.
+- As mensagens dos commits recentes sao enviadas a ferramenta da tarefa, sem os autores.
+
+Se a sessao escolhida desaparecer, a tarefa corre sem ela e mostra um aviso. As sessoes do Antigravity e do Gemini nao podem ser listadas.
+
+## Verificar no GitHub
+
+Com **Send the result to GitHub and test it there**, uma execucao agendada que corra bem e tenha commits envia a sua branch para o GitHub e abre um pull request. A pagina mostra depois se os testes do GitHub passaram. O merge e sempre teu. Se o GitHub nao estiver disponivel, a tarefa corre na mesma e a pagina diz o que falta. Tarefas novas trazem esta opcao ligada; as que ja tinhas ficam com ela desligada.
+
+Execucoes falhadas e `Test Run` nao sao enviadas sozinhas. Podes envia-las com `Send to GitHub`.
+
+O envio para e espera por ti quando:
+
+- a branch inclui commits teus que ainda nao estao no GitHub;
+- ha ficheiros ou linhas que parecem conter passwords ou chaves;
+- a execucao alterou os workflows do GitHub.
+
+Usa `Review and send` para veres o motivo e decidires. O pull request nao inclui o prompt, o nome da tarefa, caminhos do teu computador nem o log, mas as mensagens dos commits do agente ficam visiveis. Num repositorio publico, qualquer pessoa pode ver a branch e o pull request.
+
+Se o projeto nao tiver testes no GitHub, a execucao aparece como nao verificada. `Propose a workflow` mostra um ficheiro de testes para projetos Node ou Python e, se confirmares, abre um pull request com ele.
+
+Limites:
+
+- `Checks passed` quer dizer que os testes passaram, nao que o codigo esta certo. O agente tambem pode alterar os testes. Le sempre as alteracoes.
+- A procura de chaves so conhece os formatos mais comuns.
+- Os agentes sao impedidos de fazer push, mas isso e uma protecao contra enganos, nao uma sandbox: um agente com todas as permissoes consegue contorna-la.
+- Essa protecao cobre enderecos que comecam por `https://`, `ssh://` ou `git@`. Nao cobre nomes definidos no teu SSH (`trabalho:dono/repo`), outros utilizadores de SSH (`org-123@github.com:dono/repo`), pastas locais ou de rede, nem remotos com `pushurl` ou `pushInsteadOf` proprios.
+- Branches criadas por versoes antigas desta aplicacao tem o nome da tarefa na mensagem do commit automatico. Se as enviares, esse nome fica visivel.
+- So funciona com o github.com. Se o repositorio so testar alguns ramos, um pull request para outro ramo pode ficar sem testes.
+- Se uma falha de rede impedir o envio, o resultado da tarefa mantem-se. Usa `Try again`.
 
 ## Testar uma tarefa
 
@@ -73,7 +149,7 @@ Para usar um executavel especifico, cria `settings.json` na pasta da aplicacao:
 { "tools": { "claude": { "path": "C:\\caminho\\claude.exe" } } }
 ```
 
-As variaveis `CLAUDE_SCHEDULER_PORT` e `CLAUDE_SCHEDULER_DATA` mudam a porta e a pasta de dados.
+As variaveis `CLAUDE_SCHEDULER_PORT` e `CLAUDE_SCHEDULER_DATA` mudam a porta e a pasta de dados. Cada pasta de dados so pode ter um servidor aberto.
 
 ## Acordar o PC automaticamente
 
@@ -108,6 +184,8 @@ Nem todos os computadores suportam esta funcao. Consulta o manual da tua motherb
 
 ## Testes
 
+Precisam de Node.js 22 ou superior.
+
 ```powershell
 npm test
 ```
@@ -122,5 +200,5 @@ O segundo comando cria tarefas temporarias no Task Scheduler real, com um CLI fa
 
 - As tarefas so correm com a tua sessao do Windows iniciada, mesmo que bloqueada.
 - Cada execucao para ao fim de 60 minutos.
-- O adaptador do Gemini CLI segue a documentacao, mas ainda nao foi testado com o CLI real.
+- O custo mostrado vem do Claude e e uma estimativa a precos da API. Nao e o que pagas num plano.
 - A aplicacao nao aumenta nem contorna os limites dos planos.
