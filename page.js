@@ -37,6 +37,8 @@ let detail = null; // the open details: { id, runs, error, logs, open, stamp }
 let calendarDate = new Date();
 calendarDate.setDate(1);
 let selectedCalendarDay = null;
+let focusBefore = null; // what had the focus when saving began
+let calendarToday = new Date(); // the day that was today when the calendar was last drawn
 const openAgendaDays = new Set();
 const dialogs = []; // open dialogs, the last one on top
 
@@ -849,9 +851,15 @@ function dayRuns(day) {
 const sameDate = (a, b) => Boolean(a && b) && Schedule.dateKey(a) === Schedule.dateKey(b);
 
 function renderCalendar() {
+  const today = new Date();
+  // A page left open overnight still shows today.
+  if (!sameDate(today, calendarToday) && sameDate(selectedCalendarDay, calendarToday)) {
+    selectedCalendarDay = today;
+    calendarDate = new Date(today.getFullYear(), today.getMonth(), 1);
+  }
+  calendarToday = today;
   const year = calendarDate.getFullYear();
   const month = calendarDate.getMonth();
-  const today = new Date();
   if (!selectedCalendarDay || selectedCalendarDay.getMonth() !== month || selectedCalendarDay.getFullYear() !== year) {
     selectedCalendarDay = today.getFullYear() === year && today.getMonth() === month ? today : new Date(year, month, 1);
   }
@@ -1265,9 +1273,12 @@ function setSaveStatus(text, type = 'info', ...more) {
 
 // Nothing may be typed while saving: the form is emptied afterwards.
 function setBusy(busy) {
+  if (busy) focusBefore = document.activeElement;
   for (const id of ['saveBtn', 'testRunBtn', 'clearBtn', 'editorClose']) $(id).disabled = busy;
   $('editorForm').inert = busy;
   $('saveBtn').textContent = busy ? 'Saving…' : 'Save task';
+  // The browser takes the focus away from a button that is disabled.
+  if (!busy && $('editorDialog').open && document.activeElement === document.body) focusBefore?.focus();
 }
 
 // ---- the project in the editor
@@ -1471,8 +1482,8 @@ function restoreDraft() {
   setSaveStatus('This is what you wrote before the page was reloaded. It is not saved yet.');
 }
 
-async function toggleTask(task, control) {
-  if (control) control.disabled = true;
+const toggleTask = (task, control) => once(`switch ${task.id}`, async () => {
+  control?.setAttribute('aria-disabled', 'true'); // a button that is really disabled loses the focus
   try {
     let nothing = '';
     await putTask('PUT', `/api/tasks/${task.id}`, { enabled: !task.enabled }, step => { if (isNothing(step)) nothing = step; });
@@ -1481,9 +1492,9 @@ async function toggleTask(task, control) {
   } catch (e) {
     notify(`“${task.name}” was not switched ${task.enabled ? 'off' : 'on'}: ${e.message}`, { type: 'error' });
   } finally {
-    if (control) control.disabled = false;
+    control?.removeAttribute('aria-disabled');
   }
-}
+});
 
 const bookAgain = task => once(`book ${task.id}`, async () => {
   bookingErrors.delete(task.id);
@@ -1503,6 +1514,7 @@ const deleteTask = task => once(`delete ${task.id}`, async () => {
     await api('DELETE', `/api/tasks/${task.id}`);
     notify(`“${task.name}” is deleted.`, { type: 'success' });
     await afterChange();
+    if (document.activeElement === document.body) $('newTaskBtn').focus({ preventScroll: true });
   } catch (e) {
     notify(`“${task.name}” was not deleted: ${e.message}`, { type: 'error' });
   }

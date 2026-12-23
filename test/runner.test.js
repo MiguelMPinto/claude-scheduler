@@ -926,15 +926,17 @@ test('a finish time in the future does not skip runs', async t => {
 });
 
 test('a process left in the worktree does not make finished work incomplete', async t => {
-  const s = sandbox(t, { cli: { write: 'new.txt', orphanMs: 15000, orphanHere: true } });
+  const s = sandbox(t);
+  // It must outlast every attempt to delete the folder, however slow the computer is.
+  const orphanFile = path.join(s.root, 'orphan.txt');
+  s.setCli({ write: 'new.txt', orphanMs: 300000, orphanHere: true, orphanFile });
   s.github();
   s.store.writeTasks([s.task({ github: true })]);
-  assert.equal(await runTask('task-0001', s.options), 0);
+  try { assert.equal(await runTask('task-0001', s.options), 0); } finally { process.kill(Number(fs.readFileSync(orphanFile, 'utf8'))); }
   const [run] = s.store.readState('task-0001').history;
   assert.match(run.warning, /could not be deleted/);
   assert.equal(run.incomplete, false);
   assert.equal(run.publish.status, 'published', run.publish.message);
-  await new Promise(r => setTimeout(r, 15000)); // so that the sandbox can be deleted
 });
 
 test('two warnings are both shown, and only missing work blocks publishing', async t => {
@@ -972,7 +974,7 @@ test('a state file that cannot be read postpones the run instead of starting ove
 
 test('a task with invalid values fails before the agent starts', async t => {
   const s = sandbox(t);
-  for (const [change, message] of [[{ model: '--foo' }, /Invalid MODEL/], [{ effort: 'insane' }, /Invalid EFFORT/], [{ prompt: ' ' }, /PROMPT is required/], [{ tool: 'x' }, /Invalid TOOL/]]) {
+  for (const [change, message] of [[{ model: '--foo' }, /Invalid MODEL/], [{ effort: 'insane' }, /Invalid EFFORT/], [{ prompt: ' ' }, /Enter what the task should do/], [{ tool: 'x' }, /Invalid TOOL/]]) {
     s.store.writeTasks([s.task({ enabled: false, ...change })]);
     assert.notEqual(await runTask('task-0001', { ...s.options, manual: true }), 0);
     assert.match(s.store.readState('task-0001').lastError, message);

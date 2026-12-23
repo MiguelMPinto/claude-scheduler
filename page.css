@@ -111,7 +111,7 @@ input[type="checkbox"] { width: 18px; height: 18px; margin: 2px 0 0; flex: none;
 .switch span { display: block; width: 18px; height: 18px; border-radius: 50%; background: var(--control); transition: transform .15s; }
 .switch[aria-checked="true"] { background: var(--accent); border-color: var(--accent); }
 .switch[aria-checked="true"] span { background: var(--accent-ink); transform: translateX(18px); }
-.switch:disabled { opacity: .5; cursor: progress; }
+.switch[aria-disabled="true"] { opacity: .5; cursor: progress; }
 
 /* ---- statements */
 .statement { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: center; padding-left: 24px; }
@@ -391,3 +391,23 @@ dialog .notices:empty { display: none; }
   .picker-foot { flex-direction: column; align-items: stretch; gap: 10px; }
 }
 @media (prefers-reduced-motion: reduce) { *:not(.outdated), ::before, ::after { animation: none !important; transition: none !important; } }
+
+/* ---- forced colours */
+/* Windows replaces every colour, so what a background showed needs the system's own colours. */
+@media (forced-colors: active) {
+  .switch, .dot, .day-today .day-number, .tab, .day, .day-button[aria-pressed="true"], .picker-folder[aria-selected="true"] { forced-color-adjust: none; }
+  .switch { background: Canvas; border-color: CanvasText; }
+  .switch span { background: CanvasText; }
+  .switch[aria-checked="true"] { background: Highlight; border-color: Highlight; }
+  .switch[aria-checked="true"] span { background: HighlightText; }
+  .tab { color: CanvasText; }
+  .tab[aria-selected="true"] { color: CanvasText; border-color: Highlight; }
+  .day { background: Canvas; color: CanvasText; }
+  .day[aria-pressed="true"] { border-color: Highlight; box-shadow: inset 0 0 0 1px Highlight; }
+  .day-today .day-number { background: CanvasText; color: Canvas; }
+  .dot, .dot-failed { background: CanvasText; }
+  .dot-planned { background: Canvas; border-color: CanvasText; }
+  .dots-more { color: CanvasText; }
+  .day-button[aria-pressed="true"], .picker-folder[aria-selected="true"] { background: Highlight; border-color: Highlight; box-shadow: none; color: HighlightText; }
+  .picker-folder[aria-selected="true"] .icon { background: HighlightText; }
+}

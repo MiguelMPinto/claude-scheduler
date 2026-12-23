@@ -22,8 +22,8 @@ test('validateTaskInput: accepts valid daily, weekly and one-time tasks', () => 
 });
 
 for (const [label, overrides, expected] of [
-  ['missing name', { name: '   ' }, /TASK NAME/],
-  ['missing projectDir', { projectDir: '' }, /PROJECT PATH/],
+  ['missing name', { name: '   ' }, /Enter a task name/],
+  ['missing projectDir', { projectDir: '' }, /Choose a project folder/],
   ['non-existent dir', { projectDir: 'C:\\nonexistent\\xyz' }, /not found/],
   ['a file instead of a folder', { projectDir: __filename }, /must be a folder/],
   ['relative project path', { projectDir: 'test' }, /full path/],
@@ -33,13 +33,13 @@ for (const [label, overrides, expected] of [
   ['unknown day', { days: ['noday'] }, /Invalid day: noday/],
   ['duplicate day', { days: ['mon', 'mon'] }, /Duplicate day/],
   ['daily mixed with weekdays', { days: ['daily', 'mon'] }, /either daily/],
-  ['empty prompt', { prompt: ' ' }, /TASK PROMPT/],
+  ['empty prompt', { prompt: ' ' }, /Enter what the task should do/],
   ['unknown tool', { tool: 'other' }, /Invalid TOOL/],
   ['claude without a model', { model: '' }, /Invalid MODEL/],
   ['unsafe claude model', { model: 'x & calc' }, /Invalid MODEL/],
   ['unsafe model for another tool', { tool: 'codex', model: 'x & calc' }, /Invalid MODEL/],
-  ['one-time task without date', { days: [], runDate: null }, /RUN DATE/],
-  ['impossible date', { days: [], runDate: '2026-02-31' }, /RUN DATE/],
+  ['one-time task without date', { days: [], runDate: null }, /Choose a valid date/],
+  ['impossible date', { days: [], runDate: '2026-02-31' }, /Choose a valid date/],
   ['one-time task in the past', { days: [], runDate: '2026-12-22', triggerTime: '11:59' }, /in the past/],
   ['protected branch', { branch: 'main' }, /protected/],
   ['protected branch in another case', { branch: 'Master' }, /protected/],

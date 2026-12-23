@@ -237,7 +237,7 @@ function agentEnv(task, env) {
 
 // A relative path would mean one folder for the server and another for Task Scheduler.
 function projectDirError(dir) {
-  if (!dir) return 'PROJECT PATH is required';
+  if (!dir) return 'Choose a project folder';
   if (!/^(?:[a-z]:[\\/]|[\\/]{2})/i.test(dir)) return 'PROJECT PATH must be a full path, such as C:\\dev\\my-project';
   const stat = fs.statSync(dir, { throwIfNoEntry: false });
   if (!stat) return `Project dir not found: ${dir}`;
@@ -260,15 +260,15 @@ function parseRunDate(runDate, triggerTime) {
 
 function validateTaskInput(task, now = new Date(), { allowPast = false } = {}) {
   const { name, projectDir, triggerTime, days, prompt, tool, model, runDate, branch, isolation } = task;
-  if (typeof name !== 'string' || !name.trim()) return 'TASK NAME is required';
+  if (typeof name !== 'string' || !name.trim()) return 'Enter a task name';
   const folderProblem = projectDirError(projectDir);
   if (folderProblem) return folderProblem;
-  if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(triggerTime)) return 'TRIGGER TIME must be HH:MM';
+  if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(triggerTime)) return 'Choose a time (HH:MM)';
   if (!Array.isArray(days)) return 'DAYS must be an array';
   if (days.length === 0) {
     const at = parseRunDate(runDate, triggerTime);
-    if (!at) return 'RUN DATE must be a valid date (YYYY-MM-DD)';
-    if (at <= now && !allowPast) return 'RUN DATE and TRIGGER TIME are in the past';
+    if (!at) return 'Choose a valid date';
+    if (at <= now && !allowPast) return 'The date and time are in the past';
   } else if (days.includes('daily')) {
     if (days.length !== 1) return 'DAYS must be either daily or specific weekdays';
   } else {
@@ -285,7 +285,7 @@ function validateTaskInput(task, now = new Date(), { allowPast = false } = {}) {
   if (!ISOLATION_MODES.includes(isolation)) return 'Invalid ISOLATION';
   const problem = branchError(branch);
   if (problem) return problem;
-  if (typeof prompt !== 'string' || !prompt.trim()) return 'TASK PROMPT is required';
+  if (typeof prompt !== 'string' || !prompt.trim()) return 'Enter what the task should do';
   return optionError(task);
 }
 

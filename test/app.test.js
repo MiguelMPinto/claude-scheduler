@@ -374,7 +374,7 @@ test('a run cannot start while new work is being saved', async t => {
 
 test('a one-time task whose date was cleared is refused', async t => {
   const s = await server(t);
-  assert.match((await s.request('POST', '/api/tasks', s.input({ days: [], runDate: '' }))).error, /RUN DATE/);
+  assert.match((await s.request('POST', '/api/tasks', s.input({ days: [], runDate: '' }))).error, /Choose a valid date/);
   assert.equal(s.windows.size, 0);
 });
 
@@ -637,6 +637,26 @@ test('requests for the same checks share one answer', async t => {
   finish({ state: 'passed' });
   assert.deepEqual((await Promise.all(answers)).map(x => x.json.state), ['passed', 'passed', 'passed']);
   assert.equal(s.fakes.called('checks').length, 1);
+});
+
+test('at most three checks are read from GitHub at once, and a failed one makes room', async t => {
+  const s = await server(t);
+  const { id } = await create(s);
+  const runs = Array.from({ length: 10 }, (_, i) => ({ startedAt: `run-${i}`, publish: { ...PUBLISHED, commit: `c${i}` } }));
+  withRuns(s, id, ...runs);
+  let active = 0;
+  let most = 0;
+  s.fakes.github.readChecks = async ({ commit }) => {
+    most = Math.max(most, ++active);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    active--;
+    if (commit < 'c4') throw new Error('gh broke');
+    return { state: 'passed', commit };
+  };
+  const answers = await Promise.all(runs.map(run => s.request('GET', `/api/tasks/${id}/checks?run=${run.startedAt}`)));
+  assert.equal(most, 3);
+  assert.deepEqual(answers.map(x => x.status), [500, 500, 500, 500, 200, 200, 200, 200, 200, 200]);
+  assert.deepEqual(answers.slice(4).map(x => x.json.commit), ['c4', 'c5', 'c6', 'c7', 'c8', 'c9']);
 });
 
 test('the schedule shows tasks, retries and leftovers, and every change reads it again', async t => {

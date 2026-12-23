@@ -16,7 +16,9 @@ process.stdin.on('end', () => {
   if (cfg.tolerant) { try { require('child_process').execSync(cfg.tolerant, { stdio: 'ignore' }); } catch { /* allowed to fail */ } }
   if (cfg.orphanMs) {
     // A dev server left behind: it keeps this process's stdout open.
-    require('child_process').spawn(process.execPath, ['-e', `setTimeout(()=>{},${cfg.orphanMs})`], { stdio: ['ignore', 'inherit', 'inherit'], detached: true, cwd: cfg.orphanHere ? process.cwd() : require('os').tmpdir(), windowsHide: true }).unref();
+    const orphan = require('child_process').spawn(process.execPath, ['-e', `setTimeout(()=>{},${cfg.orphanMs})`], { stdio: ['ignore', 'inherit', 'inherit'], detached: true, cwd: cfg.orphanHere ? process.cwd() : require('os').tmpdir(), windowsHide: true });
+    orphan.unref();
+    if (cfg.orphanFile) fs.writeFileSync(cfg.orphanFile, String(orphan.pid));
   }
   if (cfg.output) console.log(cfg.output);
   if (cfg.stderr) console.error(cfg.stderr);

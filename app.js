@@ -297,6 +297,20 @@ function createCache(clock) {
   };
 }
 
+// Runs at most `max` actions at once. The others wait their turn.
+function createLimit(max) {
+  const waiting = [];
+  let active = 0;
+  return async action => {
+    if (active < max) active++;
+    else await new Promise(resolve => waiting.push(resolve));
+    try { return await action(); } finally {
+      // The place goes straight to the next one, so nobody can slip in between.
+      if (waiting.length) waiting.shift()(); else active--;
+    }
+  };
+}
+
 const lightRun = run => Object.fromEntries(LIGHT_RUN.filter(key => run[key] !== undefined).map(key => [key, run[key]]));
 
 function readLogTail(store, logFile) {
@@ -530,12 +544,13 @@ function createApp({
   }));
 
   const checks = createCache(() => now().getTime());
+  const limited = createLimit(3); // each reading starts gh processes
   app.get('/api/tasks/:id/checks', json(req => {
     const { publish } = findRun(historyOf(findTask(req.params.id).id), req.query.run);
     if (publish?.status !== 'published') throw fail(409, 'This run is not on GitHub');
     // Runs on a fixed branch share a pull request, but the answer depends on the commit of each one.
     return checks.get([publish.repo, publish.prNumber, publish.commit, publish.at].join('#'), {
-      load: () => github.readChecks(publish, { env }),
+      load: () => limited(() => github.readChecks(publish, { env })),
       ttl: ({ state }) => CHECKS_TTL[state] ?? CHECKS_DEFAULT_TTL,
       refresh: req.query.refresh === '1'
     });

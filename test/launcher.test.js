@@ -44,7 +44,7 @@ test('the launcher names the busy port at once', { timeout: 120000 }, async t =>
 
 test('the launcher starts the server from a folder with special characters', { timeout: 120000 }, async t => {
   const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-')), 'R&D ^ (x) %a é');
-  fs.mkdirSync(dir);
+  fs.mkdirSync(path.join(dir, 'node_modules', 'express'), { recursive: true });
   t.after(async () => {
     // The window of the server uses the folder until it has closed.
     for (let i = 0; i < 40; i++) {
@@ -59,6 +59,17 @@ test('the launcher starts the server from a folder with special characters', { t
   }).listen(process.env.CLAUDE_SCHEDULER_PORT, '127.0.0.1'); setTimeout(() => process.exit(0), 60000);`);
   const { code, output } = await launch({ CLAUDE_SCHEDULER_PORT: '3973' }, path.join(dir, 'launcher.bat'));
   assert.equal(code, 0, output);
+});
+
+test('the launcher says what to do when npm install was not run', { timeout: 120000 }, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 300 }));
+  fs.copyFileSync(launcher, path.join(dir, 'launcher.bat'));
+  fs.writeFileSync(path.join(dir, 'app.js'), "require('fs').writeFileSync('started.txt', '')");
+  const { code, output } = await launch({ CLAUDE_SCHEDULER_PORT: '3974' }, path.join(dir, 'launcher.bat'));
+  assert.equal(code, 1);
+  assert.match(output, /Run "npm install" in its folder/);
+  assert.equal(fs.existsSync(path.join(dir, 'started.txt')), false);
 });
 
 test('a second server refuses a data folder that is in use', async t => {

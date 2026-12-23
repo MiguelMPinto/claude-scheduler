@@ -374,6 +374,52 @@ test('the list says when it is loading, empty or broken', async () => {
   assert.match(text(p.$('taskList')), /New task/);
 });
 
+test('a calendar left open on today moves on at midnight, but not from a day the user picked', () => {
+  const p = page().set({ clockTime: new Date(2026, 11, 31, 23, 59).getTime() });
+  p.run('var RealDate = Date; Date = class extends RealDate { constructor(...a) { super(...(a.length ? a : [clockTime])); } static now() { return clockTime; } }');
+  p.run('calendarDate = new Date(2026, 11, 1); selectedCalendarDay = null; renderCalendar()');
+  p.set({ clockTime: new Date(2027, 0, 1, 0, 1).getTime() }).run('renderCalendar()');
+  assert.equal(p.run('Schedule.dateKey(selectedCalendarDay)'), '2027-01-01');
+  assert.equal(text(p.$('monthTitle')), 'January 2027');
+  p.run('selectedCalendarDay = new Date(2027, 0, 20); renderCalendar()');
+  p.set({ clockTime: new Date(2027, 0, 2, 0, 1).getTime() }).run('renderCalendar()');
+  assert.equal(p.run('Schedule.dateKey(selectedCalendarDay)'), '2027-01-20');
+});
+
+test('after a save that failed the keyboard is back where it was', async () => {
+  let p;
+  // A browser takes the focus away from a button that is disabled.
+  p = page({ respond: async () => { p.context.document.activeElement = p.context.document.body; return { fails: true, error: 'no' }; } });
+  p.run("$('editorDialog').open = true");
+  p.$('saveBtn').focus();
+  await p.run('saveTask()');
+  assert.equal(p.context.document.activeElement, p.$('saveBtn'));
+});
+
+test('switching a task keeps the keyboard on its switch, and a second press waits', async () => {
+  const p = page({ respond: () => new Promise(() => {}) }).set({ item: task() });
+  p.run("var control = el('button'); control.focus(); toggleTask(item, control); toggleTask(item, control)");
+  await tick();
+  assert.ok(!p.run('control.disabled'));
+  assert.equal(p.sent.filter(({ method }) => method === 'PUT').length, 1);
+});
+
+test('after a task is deleted the keyboard goes to the button for a new one', async () => {
+  const p = page({ respond: async (method, url) => (url === '/api/tasks' ? [] : { entries: [], readAt: '2026-12-22T00:00:00Z' }) }).set({ item: task() });
+  p.context.document.activeElement = p.context.document.body; // its own button is gone
+  await p.run('deleteTask(item)');
+  assert.equal(p.context.document.activeElement, p.$('newTaskBtn'));
+});
+
+test('with forced colours the state of switches, tabs, days and folders still shows', () => {
+  const css = read('page.css');
+  const forced = css.slice(css.indexOf('/* ---- forced colours */'));
+  assert.match(forced, /^[^{]*@media \(forced-colors: active\)/);
+  for (const part of ['.switch[aria-checked="true"]', '.tab[aria-selected="true"]', '.day[aria-pressed="true"]', '.day-button[aria-pressed="true"]', '.picker-folder[aria-selected="true"]', '.dot-failed']) {
+    assert.ok(forced.includes(part), part);
+  }
+});
+
 test('an interrupted run is named in the calendar', () => {
   const p = page();
   p.context.list = [task({ enabled: false, history: [{ startedAt: '2026-12-01T05:00:00', ok: false, interrupted: true }] })];
@@ -598,9 +644,9 @@ test('the reason why a task cannot be booked again stays at the task', async () 
   const p = page();
   p.context.list = [task({ lastDeployed: '2026-12-01T00:00:00Z' })];
   p.run(`tasks = list; tasksState = 'ready'; schedule = { entries: [], readAt: '2026-12-22T00:00:00Z' }`);
-  p.run(`putTask = async () => { throw new Error('RUN DATE is in the past. Choose a new date or use Run Again.'); }`);
+  p.run(`putTask = async () => { throw new Error('The date is in the past. Choose a new date or use Run Again.'); }`);
   await p.run('bookAgain(list[0])');
-  assert.match(attention(p)[0], /Windows has no booking for this task\. RUN DATE is in the past\. Choose a new date or use Run Again\./);
+  assert.match(attention(p)[0], /Windows has no booking for this task\. The date is in the past\. Choose a new date or use Run Again\./);
   assert.match(text(p.$('taskList')), /Choose a new date or use Run Again/);
 });
 

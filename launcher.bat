@@ -11,6 +11,8 @@ set "EXIT_FILE=%TEMP%\claude-scheduler-%RANDOM%%RANDOM%.txt"
 call :is_running
 if not errorlevel 1 goto :open_browser
 
+if not exist "%APP_DIR%\node_modules\express\" goto :failed
+
 start "Claude Scheduler Server" /min /d "%APP_DIR%" cmd /c ".\%~nx0 --server"
 
 for /l %%I in (1,1,20) do (
@@ -30,6 +32,7 @@ del "%EXIT_FILE%" 2>nul
 set "REASON=Check the 'Claude Scheduler Server' window in the taskbar for the error."
 if "%SERVER_EXIT%"=="3" set "REASON=Port %CLAUDE_SCHEDULER_PORT% is being used by another program. Close it and try again."
 if "%SERVER_EXIT%"=="9009" set "REASON=Node.js was not found. Install it and try again."
+if not exist "%APP_DIR%\node_modules\express\" set "REASON=Its packages are missing. Run "npm install" in its folder and try again."
 set "REASON=Claude Scheduler did not start. %REASON%"
 echo %REASON%
 rem The shortcut runs this window minimized, so the error needs a message box on top of the others.
