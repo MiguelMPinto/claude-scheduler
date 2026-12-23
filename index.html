@@ -2,1103 +2,212 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Claude Scheduler</title>
-<style>
-* { box-sizing: border-box; margin: 0; padding: 0; }
-html, body { min-height: 100%; }
-body {
-  background: #f4f6f8;
-  color: #1f2933;
-  font-family: "Inter", "Segoe UI", Arial, sans-serif;
-  font-size: 13px;
-}
-button, input, textarea { font: inherit; }
-.titlebar {
-  height: 42px;
-  background: #ffffff;
-  border-bottom: 1px solid #dde3ea;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 0 18px;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, .04);
-}
-.dot { width: 11px; height: 11px; border-radius: 50%; }
-.dot-r { background: #ff5f57; }
-.dot-y { background: #febc2e; }
-.dot-g { background: #28c840; }
-.title { color: #1f2933; font-size: 14px; font-weight: 650; }
-.port { margin-left: auto; color: #6b7280; font-size: 12px; }
-.app {
-  height: calc(100vh - 42px);
-  display: grid;
-  grid-template-columns: minmax(460px, 1fr) minmax(390px, 460px);
-  min-height: 0;
-}
-.left, .right { min-height: 0; overflow: auto; }
-.left {
-  border-right: 1px solid #dde3ea;
-  padding: 22px 26px;
-}
-.right {
-  background: #eef2f6;
-  padding: 18px 18px 20px;
-}
-.section-hd {
-  color: #4b5563;
-  font-size: 12px;
-  font-weight: 650;
-  border-bottom: 1px solid #dde3ea;
-  padding-bottom: 8px;
-  margin-bottom: 18px;
-}
-.field { margin-bottom: 16px; }
-.lbl {
-  display: block;
-  color: #374151;
-  font-size: 12px;
-  font-weight: 600;
-  margin-bottom: 6px;
-}
-.row { display: flex; gap: 8px; align-items: center; }
-#model:not([hidden]) + #modelText { margin-top: 6px; }
-.inp, .ta, select {
-  width: 100%;
-  background: #ffffff;
-  color: #111827;
-  border: 1px solid #cfd8e3;
-  border-radius: 6px;
-  outline: none;
-}
-.inp, select { height: 34px; padding: 7px 10px; }
-.inp-time { max-width: 124px; }
-.ta {
-  min-height: 154px;
-  max-height: 260px;
-  resize: vertical;
-  padding: 9px 10px;
-  line-height: 1.55;
-}
-.inp:focus, .ta:focus, select:focus {
-  border-color: #2563eb;
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, .12);
-}
-.btn {
-  height: 34px;
-  background: #ffffff;
-  border: 1px solid #cfd8e3;
-  border-radius: 6px;
-  color: #374151;
-  padding: 0 12px;
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-.btn:hover { background: #f8fafc; border-color: #94a3b8; color: #111827; }
-.btn:disabled { opacity: .45; cursor: default; }
-.btn-primary { background: #2563eb; border-color: #2563eb; color: #ffffff; font-weight: 700; }
-.btn-primary:hover { background: #1d4ed8; border-color: #1d4ed8; color: #ffffff; }
-.btn-danger:hover { border-color: #ef4444; color: #b91c1c; background: #fef2f2; }
-.btn-mini { height: 26px; padding: 0 8px; font-size: 11px; }
-.daybar { display: flex; flex-wrap: wrap; gap: 7px; }
-.daybtn.active, .tab.active { background: #dbeafe; border-color: #2563eb; color: #1d4ed8; }
-.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
-.console-wrap {
-  margin-top: 16px;
-  border: 1px solid #dde3ea;
-  border-radius: 8px;
-  background: #ffffff;
-  overflow: hidden;
-}
-.console-hd {
-  height: 28px;
-  padding: 7px 10px;
-  border-bottom: 1px solid #e5eaf0;
-  color: #6b7280;
-  font-size: 12px;
-  font-weight: 650;
-}
-.console {
-  max-height: 170px;
-  overflow-y: auto;
-  padding: 9px 10px;
-  line-height: 1.6;
-}
-.log { display: flex; gap: 8px; }
-.log-t { color: #94a3b8; white-space: nowrap; }
-.log-m { color: #475569; white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
-.log-m.ok { color: #15803d; }
-.log-m.err { color: #dc2626; }
-.task-list { display: grid; gap: 8px; margin-bottom: 18px; }
-.task-row {
-  border: 1px solid #dde3ea;
-  background: #ffffff;
-  border-radius: 8px;
-  padding: 9px;
-  display: grid;
-  grid-template-columns: 10px 1fr auto;
-  gap: 9px;
-  align-items: center;
-}
-.task-row.disabled { opacity: .55; }
-.color-dot { width: 10px; height: 10px; border-radius: 50%; }
-.task-name { color: #111827; font-size: 12px; font-weight: 650; overflow-wrap: anywhere; }
-.task-meta { color: #6b7280; font-size: 11px; margin-top: 3px; overflow-wrap: anywhere; }
-.task-controls { display: flex; gap: 5px; align-items: center; }
-.switch {
-  width: 34px;
-  height: 18px;
-  border: 1px solid #cbd5e1;
-  background: #e5e7eb;
-  border-radius: 999px;
-  padding: 2px;
-  cursor: pointer;
-}
-.switch span { display: block; width: 12px; height: 12px; background: #94a3b8; border-radius: 50%; transition: transform .12s; }
-.switch.on { border-color: #2563eb; background: #dbeafe; }
-.switch.on span { background: #2563eb; transform: translateX(14px); }
-.tabs { display: flex; gap: 7px; margin-bottom: 14px; }
-.tab-panel { display: none; }
-.tab-panel.active { display: block; }
-.agenda { display: grid; gap: 7px; }
-.agenda-item {
-  width: 100%;
-  border: 1px solid #dde3ea;
-  background: #ffffff;
-  color: #1f2933;
-  border-radius: 8px;
-  text-align: left;
-  padding: 9px;
-  cursor: pointer;
-}
-.agenda-item:hover { border-color: #94a3b8; background: #f8fafc; }
-.agenda-top { display: flex; justify-content: space-between; gap: 10px; color: #2563eb; font-size: 11px; font-weight: 650; }
-.agenda-name { margin-top: 5px; overflow-wrap: anywhere; }
-.agenda-path { margin-top: 3px; color: #6b7280; font-size: 11px; overflow-wrap: anywhere; }
-.cal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
-.month-title { color: #1f2933; font-size: 13px; font-weight: 650; }
-.calendar {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  border-left: 1px solid #dde3ea;
-  border-top: 1px solid #dde3ea;
-  background: #ffffff;
-  border-radius: 8px;
-  overflow: hidden;
-}
-.cal-label, .cal-day {
-  min-width: 0;
-  border-right: 1px solid #dde3ea;
-  border-bottom: 1px solid #dde3ea;
-}
-.cal-label {
-  height: 28px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: #6b7280;
-  font-size: 10px;
-  font-weight: 650;
-}
-.cal-day {
-  min-height: 74px;
-  background: #ffffff;
-  padding: 6px;
-  cursor: pointer;
-}
-.cal-day.out { background: #f8fafc; color: #cbd5e1; cursor: default; }
-.cal-day.selected { outline: 2px solid #2563eb; outline-offset: -2px; background: #eff6ff; }
-.day-num { color: #374151; font-size: 11px; }
-.dots { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 9px; }
-.mini-dot { width: 6px; height: 6px; border-radius: 50%; }
-.day-detail { margin-top: 14px; border-top: 1px solid #dde3ea; padding-top: 12px; }
-.hint { color: #6b7280; font-size: 11px; margin-top: 6px; }
-.check { display: flex; gap: 8px; align-items: center; color: #374151; font-size: 12px; }
-.fields { display: flex; flex-wrap: wrap; gap: 0 16px; }
-.fields .field { flex: 1 1 200px; }
-[hidden] { display: none !important; }
-.task-status { font-size: 11px; margin-top: 3px; color: #6b7280; overflow-wrap: anywhere; }
-.task-status.ok { color: #15803d; }
-.task-status.err { color: #b91c1c; }
-.task-status.busy { color: #1d4ed8; }
-.notice { border: 1px solid #f59e0b; background: #fffbeb; border-radius: 8px; padding: 9px; margin-bottom: 14px; font-size: 12px; color: #78350f; }
-.notice .row { margin-top: 7px; justify-content: space-between; }
-.cal-day.today .day-num { display: inline-block; background: #2563eb; color: #ffffff; border-radius: 999px; padding: 1px 6px; font-weight: 700; }
-.mini-dot.ran { border-radius: 1px; background: #16a34a; }
-.mini-dot.failed { border-radius: 1px; background: #dc2626; }
-.empty { color: #6b7280; font-size: 11px; font-style: italic; padding: 10px 0; }
-::-webkit-scrollbar { width: 4px; }
-::-webkit-scrollbar-thumb { background: #cbd5e1; }
-@media (max-width: 900px) {
-  body { overflow: auto; }
-  .app { height: auto; grid-template-columns: 1fr; }
-  .left { border-right: 0; border-bottom: 1px solid #dde3ea; }
-}
-</style>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <meta name="scheduler-token" content="__SCHEDULER_TOKEN__">
-<script src="/schedule.js"></script>
+<title>Claude Scheduler</title>
+<link rel="icon" href="/icon.ico">
+<link rel="stylesheet" href="/page.css">
+<script src="/schedule.js" defer></script>
+<script src="/picker.js" defer></script>
+<script src="/page.js" defer></script>
 </head>
 <body>
-<div class="titlebar">
-  <div class="dot dot-r"></div>
-  <div class="dot dot-y"></div>
-  <div class="dot dot-g"></div>
-  <div class="title">Claude Scheduler</div>
-  <div class="port" id="host"></div>
-</div>
+<!-- An older server that is still running serves this file, but not the script and the stylesheet. -->
+<p id="outdated" class="outdated">The scheduler was updated. Close the window called Claude Scheduler Server in the taskbar and open the shortcut again.</p>
 
-<main class="app">
-  <section class="left">
-    <div class="section-hd">Task Editor</div>
+<div id="app" hidden>
+<header class="top">
+  <img src="/icon.ico" alt="" width="28" height="28">
+  <span class="brand">Claude Scheduler</span>
+  <button class="button button-primary" id="newTaskBtn" type="button">New task</button>
+</header>
 
-    <div class="field">
-      <label class="lbl" for="taskName">Task Name</label>
-      <input id="taskName" class="inp" type="text" autocomplete="off" required>
-    </div>
-
-    <div class="field">
-      <label class="lbl" for="projectDir">Project Path</label>
-      <div class="row">
-        <input id="projectDir" class="inp" type="text" placeholder="C:\dev\my-project" autocomplete="off" spellcheck="false">
-        <button class="btn" id="browseBtn" type="button">Browse</button>
-      </div>
-    </div>
-
-    <div class="fields">
-      <div class="field">
-        <label class="lbl" for="tool">Tool</label>
-        <select id="tool" class="inp"></select>
-      </div>
-      <div class="field">
-        <label class="lbl" for="model">Model</label>
-        <select id="model" class="inp"></select>
-        <input id="modelText" class="inp" type="text" placeholder="CLI default" aria-label="Model" autocomplete="off" spellcheck="false" hidden>
-      </div>
-    </div>
-
-    <div class="field">
-      <label class="lbl">Days</label>
-      <div class="daybar" id="dayBar"></div>
-    </div>
-
-    <div class="fields">
-      <div class="field" id="runDateField">
-        <label class="lbl" for="runDate">Run Date</label>
-        <input id="runDate" class="inp" type="date">
-      </div>
-      <div class="field">
-        <label class="lbl" for="triggerTime">Trigger Time</label>
-        <input id="triggerTime" class="inp inp-time" type="time" value="05:00">
-      </div>
-    </div>
-
-    <div class="field" id="repeatField">
-      <label class="check"><input id="repeat" type="checkbox"> Keep repeating after it succeeds</label>
-      <div class="hint">Off: the task runs on the chosen days until it succeeds once, then stops.</div>
-    </div>
-
-    <div class="fields">
-      <div class="field">
-        <label class="lbl" for="isolation">Isolation</label>
-        <select id="isolation" class="inp">
-          <option value="worktree">Separate git branch (recommended)</option>
-          <option value="none">None: change the project folder directly</option>
-        </select>
-      </div>
-      <div class="field" id="branchField">
-        <label class="lbl" for="branch">Branch</label>
-        <input id="branch" class="inp" type="text" placeholder="auto/... (new for each run)" autocomplete="off" spellcheck="false">
-      </div>
-    </div>
-
-    <div class="field">
-      <label class="lbl" for="prompt">Task Prompt</label>
-      <textarea id="prompt" class="ta" rows="10" spellcheck="false"></textarea>
-    </div>
-
-    <div class="actions">
-      <button class="btn btn-primary" id="saveBtn" type="button">Save Task</button>
-      <button class="btn" id="testRunBtn" type="button">Test Run</button>
-      <button class="btn" id="clearBtn" type="button">Clear</button>
-      <button class="btn" id="loadDefaultBtn" type="button">Load Default</button>
-      <button class="btn" id="viewLogsBtn" type="button">Logs</button>
-      <button class="btn" id="taskSchdBtn" type="button">Task Scheduler</button>
-    </div>
-
-    <div class="console-wrap">
-      <div class="console-hd">Output</div>
-      <div class="console" id="console"></div>
+<main class="page">
+  <section class="hero" aria-labelledby="headline">
+    <h1 id="headline">Loading your tasks</h1>
+    <p id="subline" class="subline"></p>
+    <div id="strip" class="strip" aria-hidden="true">
+      <div id="stripSky" class="strip-sky"></div>
+      <div id="stripMarks" class="strip-marks"></div>
+      <div id="stripHours" class="strip-hours"></div>
     </div>
   </section>
 
-  <aside class="right">
-    <div class="section-hd">Tasks</div>
-    <div id="orphans"></div>
-    <div id="taskList" class="task-list"></div>
+  <section id="attention" class="attention" aria-label="Needs you" hidden></section>
 
-    <div class="tabs">
-      <button class="btn tab active" data-tab="agenda" type="button">Agenda</button>
-      <button class="btn tab" data-tab="calendar" type="button">Calendar</button>
-    </div>
-
-    <section id="agendaPanel" class="tab-panel active">
-      <div id="agenda" class="agenda"></div>
+  <div class="columns">
+    <section class="tasks" aria-labelledby="tasksTitle">
+      <h2 id="tasksTitle">Tasks</h2>
+      <ul id="taskList" class="task-list"></ul>
     </section>
 
-    <section id="calendarPanel" class="tab-panel">
-      <div class="cal-head">
-        <button class="btn btn-mini" id="prevMonth" type="button">Prev</button>
-        <div class="month-title" id="monthTitle"></div>
-        <button class="btn btn-mini" id="nextMonth" type="button">Next</button>
+    <aside class="ahead" aria-label="Agenda and calendar">
+      <div class="tabs" role="tablist" aria-label="Agenda and calendar">
+        <button class="tab" id="agendaTab" type="button" role="tab" aria-selected="true" aria-controls="agendaPanel">Agenda</button>
+        <button class="tab" id="calendarTab" type="button" role="tab" aria-selected="false" aria-controls="calendarPanel" tabindex="-1">Calendar</button>
       </div>
-      <div id="calendar" class="calendar"></div>
-      <div id="dayDetail" class="day-detail"></div>
-    </section>
-  </aside>
+      <div id="agendaPanel" role="tabpanel" aria-labelledby="agendaTab">
+        <div id="agenda" class="agenda"></div>
+      </div>
+      <div id="calendarPanel" role="tabpanel" aria-labelledby="calendarTab" hidden>
+        <div class="month">
+          <button class="button button-small" id="prevMonth" type="button">Previous</button>
+          <h3 id="monthTitle" aria-live="polite"></h3>
+          <button class="button button-small" id="nextMonth" type="button">Next</button>
+        </div>
+        <div id="calendar" class="calendar"></div>
+        <div id="dayDetail" class="day-detail"></div>
+      </div>
+    </aside>
+  </div>
 </main>
 
-<script>
-const dayDefs = [['mon', 'Mon'], ['tue', 'Tue'], ['wed', 'Wed'], ['thu', 'Thu'], ['fri', 'Fri'], ['sat', 'Sat'], ['sun', 'Sun']];
-const TOKEN = document.querySelector('meta[name="scheduler-token"]').content;
-const OTHER_MODEL = 'other:'; // not a valid model name
-const colors = ['#2563eb', '#16a34a', '#f59e0b', '#db2777', '#7c3aed', '#0891b2', '#ea580c', '#64748b'];
-
-let tasks = [];
-let meta = { tools: [], defaultPrompt: '' };
-const watching = new Map(); // test runs in progress: task id -> { since, startedAt }
-let selectedTaskId = null;
-let loadedForm = ''; // the form as it was loaded, to notice unsaved changes
-let selectedDays = new Set(dayDefs.map(([key]) => key));
-let calendarDate = new Date();
-calendarDate.setDate(1);
-let selectedCalendarDay = null;
-
-const $ = id => document.getElementById(id);
-
-function request(method, url, body) {
-  return fetch(url, {
-    method,
-    headers: { 'X-Scheduler-Token': TOKEN, ...(body ? { 'Content-Type': 'application/json' } : {}) },
-    body: body && JSON.stringify(body)
-  });
-}
-
-async function api(method, url, body) {
-  const data = await request(method, url, body).then(r => r.json());
-  if (data.ok === false) throw new Error(data.error);
-  return data;
-}
-
-const isBusy = task => ['running', 'waiting'].includes(task.status);
-
-function whenText(iso) {
-  return iso ? new Date(iso).toLocaleString('en-GB', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
-}
-
-// Finished, stuck without another attempt, or a one-time task whose date has passed.
-// The safety retry of an interrupted run can be hours away, so that one may run again before it.
-function canRunAgain(task) {
-  if (!task.enabled || isBusy(task) || (task.nextRetryAt && task.status !== 'interrupted')) return false;
-  const missed = !task.days.length && new Date(`${task.runDate}T${task.triggerTime}`) < new Date();
-  return (task.done && !task.repeat) || ['failed', 'interrupted'].includes(task.status) || missed;
-}
-
-function scheduleText(task) {
-  if (!task.days || !task.days.length) return `once on ${task.runDate || '?'}`;
-  const days = task.days[0] === 'daily' ? 'daily' : task.days.join(', ');
-  return task.repeat ? days : `${days} until done`;
-}
-
-function now() {
-  return new Date().toTimeString().slice(0, 8);
-}
-
-function appendLog(msg, type, time) {
-  const line = document.createElement('div');
-  line.className = 'log';
-  const t = document.createElement('span');
-  t.className = 'log-t';
-  t.textContent = '[' + (time || now()) + ']';
-  const m = document.createElement('span');
-  m.className = 'log-m' + (type === 'success' ? ' ok' : type === 'error' ? ' err' : '');
-  m.textContent = msg;
-  line.append(t, m);
-  $('console').appendChild(line);
-  $('console').scrollTop = $('console').scrollHeight;
-}
-
-function clearConsole() {
-  $('console').innerHTML = '';
-}
-
-function basename(projectDir) {
-  return String(projectDir || '').split(/[\\/]/).filter(Boolean).pop() || projectDir || '';
-}
-
-function taskColor(task) {
-  const index = Math.max(0, tasks.findIndex(item => item.id === task.id));
-  return colors[index % colors.length];
-}
-
-function setBusy(busy) {
-  $('saveBtn').disabled = busy;
-  $('saveBtn').textContent = busy ? 'Saving...' : 'Save Task';
-}
-
-function renderDayButtons() {
-  const bar = $('dayBar');
-  bar.innerHTML = '';
-  $('runDateField').hidden = selectedDays.size > 0;
-  $('repeatField').hidden = selectedDays.size === 0;
-
-  const once = document.createElement('button');
-  once.type = 'button';
-  once.className = 'btn daybtn' + (selectedDays.size === 0 ? ' active' : '');
-  once.textContent = 'Once';
-  once.addEventListener('click', () => {
-    selectedDays = new Set();
-    renderDayButtons();
-  });
-  bar.appendChild(once);
-
-  const every = document.createElement('button');
-  every.type = 'button';
-  every.className = 'btn daybtn' + (selectedDays.size === 7 ? ' active' : '');
-  every.textContent = 'Every Day';
-  every.addEventListener('click', () => {
-    selectedDays = new Set(dayDefs.map(([key]) => key));
-    renderDayButtons();
-  });
-  bar.appendChild(every);
-
-  for (const [key, label] of dayDefs) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'btn daybtn' + (selectedDays.has(key) ? ' active' : '');
-    btn.textContent = label;
-    btn.addEventListener('click', () => {
-      if (selectedDays.has(key)) selectedDays.delete(key);
-      else selectedDays.add(key);
-      renderDayButtons();
-    });
-    bar.appendChild(btn);
-  }
-}
-
-function daysToSelection(days) {
-  if (!Array.isArray(days) || days.length === 0) {
-    selectedDays = new Set();
-  } else if (days[0] === 'daily') {
-    selectedDays = new Set(dayDefs.map(([key]) => key));
-  } else {
-    selectedDays = new Set(days);
-  }
-  renderDayButtons();
-}
-
-function formDays() {
-  const days = dayDefs.map(([key]) => key).filter(key => selectedDays.has(key));
-  return days.length === 7 ? ['daily'] : days;
-}
-
-function toolSpec() {
-  return meta.tools.find(tool => tool.id === $('tool').value);
-}
-
-function toolOptions() {
-  return meta.tools.map(tool => new Option(tool.installed ? tool.label : `${tool.label} (not installed)`, tool.id));
-}
-
-function setTool(id, model) {
-  $('tool').value = id;
-  const spec = toolSpec();
-  if (!spec) return;
-  const value = model ?? spec.defaultModel;
-  const listed = Boolean(spec.models?.some(([known]) => known === value));
-  $('model').hidden = !spec.models;
-  $('model').replaceChildren(...[...(spec.models || []), [OTHER_MODEL, 'Other model...']].map(([known, label]) => new Option(label, known)));
-  $('model').value = listed ? value : OTHER_MODEL;
-  $('modelText').value = listed ? '' : value;
-  $('modelText').placeholder = spec.models ? 'Model name' : 'CLI default';
-  showModelText();
-}
-
-function showModelText() {
-  $('modelText').hidden = $('model').value !== OTHER_MODEL;
-}
-
-function setIsolation(value) {
-  $('isolation').value = value;
-  $('branchField').hidden = value === 'none';
-}
-
-function tomorrow() {
-  const date = new Date();
-  date.setDate(date.getDate() + 1);
-  return Schedule.dateKey(date);
-}
-
-function taskFromForm(base) {
-  const days = formDays();
-  return {
-    name: $('taskName').value.trim(),
-    projectDir: $('projectDir').value.trim(),
-    triggerTime: $('triggerTime').value,
-    tool: $('tool').value,
-    model: $('model').value === OTHER_MODEL ? $('modelText').value.trim() : $('model').value,
-    days,
-    runDate: days.length ? null : $('runDate').value,
-    repeat: $('repeat').checked,
-    isolation: $('isolation').value,
-    branch: $('isolation').value === 'none' ? '' : $('branch').value.trim(),
-    prompt: $('prompt').value,
-    enabled: base ? base.enabled !== false : true
-  };
-}
-
-function rememberForm() {
-  loadedForm = JSON.stringify(taskFromForm());
-}
-
-function mayDiscardForm() {
-  return JSON.stringify(taskFromForm()) === loadedForm || confirm('Discard the unsaved changes in the task editor?');
-}
-
-function openTask(task) {
-  if (mayDiscardForm()) loadTask(task);
-}
-
-function clearByUser() {
-  if (mayDiscardForm()) clearForm();
-}
-
-function clearForm() {
-  selectedTaskId = null;
-  $('taskName').value = '';
-  $('projectDir').value = '';
-  $('triggerTime').value = '05:00';
-  $('runDate').value = tomorrow();
-  $('repeat').checked = false;
-  $('branch').value = '';
-  $('prompt').value = meta.defaultPrompt;
-  setTool('claude');
-  setIsolation('worktree');
-  daysToSelection(['daily']);
-  rememberForm();
-  renderTasks();
-}
-
-function loadTask(task) {
-  selectedTaskId = task.id;
-  $('taskName').value = task.name || '';
-  $('projectDir').value = task.projectDir || '';
-  $('triggerTime').value = task.triggerTime || '05:00';
-  $('runDate').value = task.runDate || tomorrow();
-  $('repeat').checked = Boolean(task.repeat);
-  $('branch').value = task.branch || '';
-  $('prompt').value = task.prompt || '';
-  setTool(task.tool || 'claude', task.model);
-  setIsolation(task.isolation || 'worktree');
-  daysToSelection(task.days || ['daily']);
-  rememberForm();
-  renderTasks();
-}
-
-function statusLine(task) {
-  const line = document.createElement('div');
-  const kind = isBusy(task) ? 'busy' : { succeeded: 'ok', failed: 'err', interrupted: 'err' }[task.status] || '';
-  line.className = `task-status ${kind}`;
-  const branch = task.lastBranch ? ` on ${task.lastBranch}` : '';
-  const error = String(task.lastError || '').trim().replace(/([^.!?])$/, '$1.');
-  const notes = [task.noChanges && 'nothing changed', task.warning].filter(Boolean).join('; ');
-  const retry = task.nextRetryAt ? ` Next attempt: ${whenText(task.nextRetryAt)}.` : '';
-  line.textContent = {
-    waiting: 'Waiting for another task on this project...',
-    running: `Running since ${whenText(task.startedAt)}${branch}`,
-    succeeded: `${task.done ? 'Done' : 'Last run succeeded'} ${whenText(task.finishedAt)}${branch}${notes && ` (${notes})`}`,
-    failed: `Failed ${whenText(task.finishedAt)}: ${error}${retry}`,
-    interrupted: `${error}${retry}`
-  }[task.status] || (task.nextRetryAt ? `Starts ${whenText(task.nextRetryAt)}` : 'Not run yet');
-  return line;
-}
-
-function renderTasks() {
-  const list = $('taskList');
-  list.innerHTML = '';
-  if (!tasks.length) {
-    const empty = document.createElement('div');
-    empty.className = 'empty';
-    empty.textContent = 'No tasks yet.';
-    list.appendChild(empty);
-    return;
-  }
-
-  for (const task of tasks) {
-    const row = document.createElement('div');
-    row.className = 'task-row' + (task.enabled ? '' : ' disabled');
-    if (task.id === selectedTaskId) row.style.borderColor = '#2563eb';
-
-    const dot = document.createElement('div');
-    dot.className = 'color-dot';
-    dot.style.background = taskColor(task);
-
-    const info = document.createElement('div');
-    const name = document.createElement('div');
-    name.className = 'task-name';
-    name.textContent = task.name;
-    const meta = document.createElement('div');
-    meta.className = 'task-meta';
-    meta.textContent = `${task.triggerTime} | ${scheduleText(task)} | ${basename(task.projectDir)} | ${task.tool || 'claude'}`;
-    info.append(name, meta, statusLine(task));
-
-    const controls = document.createElement('div');
-    controls.className = 'task-controls';
-    const toggle = document.createElement('button');
-    toggle.className = 'switch' + (task.enabled ? ' on' : '');
-    toggle.type = 'button';
-    toggle.title = 'Toggle enabled';
-    toggle.innerHTML = '<span></span>';
-    toggle.addEventListener('click', () => toggleTask(task));
-
-    const edit = document.createElement('button');
-    edit.className = 'btn btn-mini';
-    edit.type = 'button';
-    edit.textContent = 'Edit';
-    edit.addEventListener('click', () => openTask(task));
-
-    const del = document.createElement('button');
-    del.className = 'btn btn-mini btn-danger';
-    del.type = 'button';
-    del.textContent = 'Del';
-    del.addEventListener('click', () => deleteTask(task));
-    const mini = (label, action) => {
-      const button = document.createElement('button');
-      button.className = 'btn btn-mini';
-      button.type = 'button';
-      button.textContent = label;
-      button.addEventListener('click', action);
-      return button;
-    };
-    controls.append(toggle);
-    if (canRunAgain(task)) controls.append(mini('Run Again', () => resetTask(task)));
-    if (task.logFile) controls.append(mini('Log', () => showLog(task)));
-    controls.append(edit, del);
-    row.append(dot, info, controls);
-    list.appendChild(row);
-  }
-}
-
-function renderAgenda() {
-  const agenda = $('agenda');
-  agenda.innerHTML = '';
-  const occurrences = Schedule.nextOccurrences(tasks, new Date(), 14);
-  if (!occurrences.length) {
-    const empty = document.createElement('div');
-    empty.className = 'empty';
-    empty.textContent = 'No enabled task runs in the next 14 days.';
-    agenda.appendChild(empty);
-    return;
-  }
-
-  for (const item of occurrences) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'agenda-item';
-    btn.addEventListener('click', () => openTask(item.task));
-    const top = document.createElement('div');
-    top.className = 'agenda-top';
-    const date = document.createElement('span');
-    date.textContent = item.at.toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: '2-digit' });
-    const time = document.createElement('span');
-    time.textContent = item.task.triggerTime;
-    top.append(date, time);
-    const name = document.createElement('div');
-    name.className = 'agenda-name';
-    name.textContent = item.task.name;
-    const project = document.createElement('div');
-    project.className = 'agenda-path';
-    project.textContent = basename(item.task.projectDir);
-    btn.append(top, name, project);
-    agenda.appendChild(btn);
-  }
-}
-
-// Planned runs come from the schedule; past ones only from what really ran.
-function pastRuns(day) {
-  const key = Schedule.dateKey(day);
-  return tasks.flatMap(task => (task.history || [])
-    .map(run => ({ task, run, at: new Date(run.startedAt) }))
-    .filter(item => Schedule.dateKey(item.at) === key))
-    .sort((a, b) => a.at - b.at);
-}
-
-function sameDate(a, b) {
-  return a && b && a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
-}
-
-function renderCalendar() {
-  const grid = $('calendar');
-  grid.innerHTML = '';
-  const year = calendarDate.getFullYear();
-  const month = calendarDate.getMonth();
-  if (!selectedCalendarDay || selectedCalendarDay.getMonth() !== month || selectedCalendarDay.getFullYear() !== year) {
-    const today = new Date();
-    const isThisMonth = today.getFullYear() === year && today.getMonth() === month;
-    selectedCalendarDay = isThisMonth ? today : new Date(year, month, 1);
-  }
-  $('monthTitle').textContent = calendarDate.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
-
-  for (const label of ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']) {
-    const cell = document.createElement('div');
-    cell.className = 'cal-label';
-    cell.textContent = label;
-    grid.appendChild(cell);
-  }
-
-  const first = new Date(year, month, 1);
-  const start = new Date(first);
-  start.setDate(1 - first.getDay());
-
-  for (let i = 0; i < 42; i++) {
-    const day = new Date(start);
-    day.setDate(start.getDate() + i);
-    const cell = document.createElement('button');
-    cell.type = 'button';
-    cell.className = 'cal-day' + (day.getMonth() === month ? '' : ' out') + (sameDate(day, selectedCalendarDay) ? ' selected' : '') + (sameDate(day, new Date()) ? ' today' : '');
-    cell.disabled = day.getMonth() !== month;
-
-    const num = document.createElement('div');
-    num.className = 'day-num';
-    num.textContent = day.getDate();
-    const dots = document.createElement('div');
-    dots.className = 'dots';
-    for (const { run } of pastRuns(day)) {
-      const dot = document.createElement('span');
-      dot.className = `mini-dot ${run.ok ? 'ran' : 'failed'}`;
-      dots.appendChild(dot);
-    }
-    for (const { task } of Schedule.plannedOn(tasks, day, new Date())) {
-      const dot = document.createElement('span');
-      dot.className = 'mini-dot';
-      dot.style.background = taskColor(task);
-      dots.appendChild(dot);
-    }
-    cell.append(num, dots);
-    cell.addEventListener('click', () => {
-      selectedCalendarDay = day;
-      renderCalendar();
-      renderDayDetail(day);
-    });
-    grid.appendChild(cell);
-  }
-
-  renderDayDetail(selectedCalendarDay);
-}
-
-function renderDayDetail(day) {
-  const box = $('dayDetail');
-  box.innerHTML = '';
-  const heading = document.createElement('div');
-  heading.className = 'section-hd';
-  heading.textContent = day.toLocaleDateString('en-GB', { weekday: 'long', day: '2-digit', month: 'long' });
-  box.appendChild(heading);
-
-  const items = [
-    ...pastRuns(day).map(({ task, run, at }) => ({ task, at, note: run.ok ? 'Succeeded' : run.interrupted ? 'Interrupted' : 'Failed' })),
-    ...Schedule.plannedOn(tasks, day, new Date()).map(({ task, at }) => ({ task, at, note: 'Planned' }))
-  ];
-  if (!items.length) {
-    const empty = document.createElement('div');
-    empty.className = 'empty';
-    empty.textContent = 'No runs on this day.';
-    box.appendChild(empty);
-    return;
-  }
-
-  for (const { task, at, note } of items) {
-    const item = document.createElement('button');
-    item.className = 'agenda-item';
-    item.type = 'button';
-    item.addEventListener('click', () => openTask(task));
-    const top = document.createElement('div');
-    top.className = 'agenda-top';
-    const name = document.createElement('span');
-    name.textContent = task.name;
-    const time = document.createElement('span');
-    time.textContent = at.toTimeString().slice(0, 5);
-    top.append(name, time);
-    const project = document.createElement('div');
-    project.className = 'agenda-path';
-    project.textContent = `${note} | ${basename(task.projectDir)}`;
-    item.append(top, project);
-    box.appendChild(item);
-  }
-}
-
-function renderAll() {
-  renderTasks();
-  renderAgenda();
-  renderCalendar();
-}
-
-async function loadTasks() {
-  try {
-    tasks = await fetch('/api/tasks').then(async r => {
-      const data = await r.json();
-      if (!r.ok) throw new Error(data.error);
-      return data;
-    });
-    renderAll();
-  } catch (e) {
-    appendLog('Failed to load tasks: ' + e.message, 'error');
-  }
-}
-
-async function loadOrphans() {
-  let list = [];
-  try { list = await api('GET', '/api/orphans'); } catch { /* Task Scheduler may be unavailable */ }
-  $('orphans').replaceChildren(...list.map(({ name, state }) => {
-    const box = document.createElement('div');
-    box.className = 'notice';
-    box.textContent = `Windows has a scheduled task that is not in this list. ${state === 'Disabled' ? 'It is disabled, so it will not run.' : 'It may still run.'}`;
-    const row = document.createElement('div');
-    row.className = 'row';
-    const label = document.createElement('strong');
-    label.textContent = `${name} (${state})`;
-    const remove = document.createElement('button');
-    remove.className = 'btn btn-mini btn-danger';
-    remove.type = 'button';
-    remove.textContent = 'Remove';
-    remove.addEventListener('click', async () => {
-      if (!confirm(`Remove "${name}" from Task Scheduler?`)) return;
-      try {
-        await api('DELETE', `/api/orphans/${encodeURIComponent(name)}`);
-        appendLog(`Removed ${name}.`, 'success');
-      } catch (e) {
-        appendLog('Remove failed: ' + e.message, 'error');
-      }
-      loadOrphans();
-    });
-    row.append(label, remove);
-    box.append(row);
-    return box;
-  }));
-}
-
-async function showLog(task, { keepOutput = false } = {}) {
-  try {
-    const { name, text } = await api('GET', `/api/tasks/${task.id}/log`);
-    if (!keepOutput) clearConsole();
-    appendLog(name ? `${name}\n${text}` : 'No log yet.');
-  } catch (e) {
-    appendLog('Cannot read the log: ' + e.message, 'error');
-  }
-}
-
-// Reports test runs when they end; the page itself never opens a terminal.
-async function checkTestRuns() {
-  for (const [id, info] of watching) {
-    const task = tasks.find(item => item.id === id);
-    if (task && task.startedAt === info.startedAt && Date.now() - info.since < 30000) continue;
-    if (task && isBusy(task)) continue;
-    watching.delete(id);
-    if (!task) continue;
-    if (task.startedAt === info.startedAt) {
-      appendLog(`The test run of "${task.name}" did not start.`, 'error');
-      continue;
-    }
-    // Other test runs may have ended too, so their results stay.
-    await showLog(task, { keepOutput: true });
-    appendLog(`Test run of "${task.name}" ${task.status === 'succeeded' ? 'succeeded.' : `failed: ${task.lastError}`}`, task.status === 'succeeded' ? 'success' : 'error');
-  }
-}
-
-let lastRefresh = 0;
-async function refresh() {
-  if (document.hidden) return;
-  const interval = watching.size || tasks.some(isBusy) ? 3000 : 30000;
-  if (Date.now() - lastRefresh < interval) return;
-  lastRefresh = Date.now();
-  await loadTasks();
-  await checkTestRuns();
-}
-
-async function readSse(response) {
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let savedTask = null;
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split('\n');
-    buffer = lines.pop();
-    for (const line of lines) {
-      if (!line.startsWith('data: ')) continue;
-      const data = line.slice(6);
-      if (data === '[DONE]') continue;
-      try {
-        const parsed = JSON.parse(data);
-        if (parsed.done) savedTask = parsed.task;
-        else appendLog(parsed.msg, parsed.type, parsed.time);
-      } catch (_) {}
-    }
-  }
-  return savedTask;
-}
-
-async function saveTask() {
-  const base = selectedTaskId ? tasks.find(task => task.id === selectedTaskId) : null;
-  const payload = taskFromForm(base);
-  clearConsole();
-  setBusy(true);
-
-  try {
-    const url = selectedTaskId ? `/api/tasks/${selectedTaskId}` : '/api/tasks';
-    const method = selectedTaskId ? 'PUT' : 'POST';
-    const response = await request(method, url, payload);
-    if (!response.ok) throw new Error((await response.json()).error);
-    const saved = await readSse(response);
-    await loadTasks();
-    if (saved) {
-      selectedTaskId = saved.id;
-      const fresh = tasks.find(task => task.id === saved.id);
-      if (fresh) loadTask(fresh);
-    }
-  } catch (e) {
-    appendLog('Save failed: ' + e.message, 'error');
-  } finally {
-    setBusy(false);
-  }
-}
-
-async function toggleTask(task) {
-  clearConsole();
-  try {
-    const response = await request('PUT', `/api/tasks/${task.id}`, { enabled: !task.enabled });
-    if (!response.ok) throw new Error((await response.json()).error);
-    await readSse(response);
-    await loadTasks();
-  } catch (e) {
-    appendLog('Toggle failed: ' + e.message, 'error');
-  }
-}
-
-async function deleteTask(task) {
-  if (!confirm(`Delete task "${task.name}"?`)) return;
-  clearConsole();
-  try {
-    await api('DELETE', `/api/tasks/${task.id}`);
-    appendLog('Task deleted.', 'success');
-    if (selectedTaskId === task.id) clearForm();
-    await loadTasks();
-  } catch (e) {
-    appendLog('Delete failed: ' + e.message, 'error');
-  }
-}
-
-async function runSelectedTask() {
-  if (!selectedTaskId) {
-    appendLog('Select or save a task before test run.', 'error');
-    return;
-  }
-  try {
-    const id = selectedTaskId;
-    const startedAt = tasks.find(task => task.id === id)?.startedAt;
-    await api('POST', `/api/tasks/${id}/run`);
-    watching.set(id, { since: Date.now(), startedAt });
-    lastRefresh = 0;
-    appendLog('Test run started in the background. The log appears here when it ends.', 'success');
-  } catch (e) {
-    appendLog('Test run failed: ' + e.message, 'error');
-  }
-}
-
-async function resetTask(task) {
-  try {
-    const { nextRetryAt } = await api('POST', `/api/tasks/${task.id}/reset`);
-    appendLog(`"${task.name}" will run again ${nextRetryAt ? 'in about two minutes' : 'at its next scheduled time'}.`, 'success');
-  } catch (e) {
-    appendLog('Run Again failed: ' + e.message, 'error');
-  }
-  await loadTasks();
-}
-
-async function browse() {
-  $('browseBtn').disabled = true;
-  try {
-    const result = await api('POST', '/api/browse', { path: $('projectDir').value.trim() });
-    if (result.path) $('projectDir').value = result.path;
-  } catch (e) {
-    appendLog('Browse failed: ' + e.message, 'error');
-  } finally {
-    $('browseBtn').disabled = false;
-  }
-}
-
-async function postSimple(url, okMessage) {
-  try {
-    await api('POST', url);
-    appendLog(okMessage, 'success');
-  } catch (e) {
-    appendLog(e.message, 'error');
-  }
-}
-
-document.querySelectorAll('.tab').forEach(btn => {
-  btn.addEventListener('click', () => {
-    document.querySelectorAll('.tab').forEach(item => item.classList.remove('active'));
-    document.querySelectorAll('.tab-panel').forEach(item => item.classList.remove('active'));
-    btn.classList.add('active');
-    $(btn.dataset.tab + 'Panel').classList.add('active');
-  });
-});
-
-$('saveBtn').addEventListener('click', saveTask);
-$('testRunBtn').addEventListener('click', runSelectedTask);
-$('clearBtn').addEventListener('click', clearByUser);
-$('loadDefaultBtn').addEventListener('click', () => { $('prompt').value = meta.defaultPrompt; });
-$('tool').addEventListener('change', () => setTool($('tool').value));
-$('model').addEventListener('change', () => {
-  showModelText();
-  if (!$('modelText').hidden) $('modelText').focus();
-});
-$('isolation').addEventListener('change', () => setIsolation($('isolation').value));
-$('browseBtn').addEventListener('click', browse);
-$('viewLogsBtn').addEventListener('click', () => postSimple('/api/open-logs', 'Opened logs folder.'));
-$('taskSchdBtn').addEventListener('click', () => postSimple('/api/open-taskschd', 'Opened Task Scheduler.'));
-$('prevMonth').addEventListener('click', () => {
-  calendarDate.setMonth(calendarDate.getMonth() - 1);
-  selectedCalendarDay = null;
-  renderCalendar();
-});
-$('nextMonth').addEventListener('click', () => {
-  calendarDate.setMonth(calendarDate.getMonth() + 1);
-  selectedCalendarDay = null;
-  renderCalendar();
-});
-
-async function start() {
-  $('host').textContent = location.host;
-  try {
-    meta = await api('GET', '/api/meta');
-  } catch (e) {
-    appendLog('Cannot reach the server: ' + e.message, 'error');
-  }
-  $('tool').replaceChildren(...toolOptions());
-  clearForm();
-  appendLog('Ready.');
-  await loadTasks();
-  lastRefresh = Date.now();
-  loadOrphans();
-  setInterval(refresh, 1000);
-  document.addEventListener('visibilitychange', refresh);
-}
-start();
-</script>
+<footer class="bottom">
+  <button class="button button-quiet" id="viewLogsBtn" type="button">Open the logs folder</button>
+  <button class="button button-quiet" id="taskSchdBtn" type="button">Open Windows Task Scheduler</button>
+  <span id="host" class="host"></span>
+</footer>
+</div>
+
+<dialog id="editorDialog" class="drawer" closedby="none" aria-labelledby="editorTitle">
+  <header class="drawer-head">
+    <h2 id="editorTitle">New task</h2>
+    <button class="button button-quiet" id="editorClose" type="button">Close</button>
+  </header>
+  <div class="drawer-body form" id="editorForm">
+    <div class="field">
+      <label for="taskName">Name</label>
+      <input id="taskName" class="input" type="text" autocomplete="off" required>
+    </div>
+
+    <div class="field">
+      <label for="projectDir">Project folder</label>
+      <div class="input-row">
+        <input id="projectDir" class="input" type="text" placeholder="C:\dev\my-project" autocomplete="off" spellcheck="false" aria-describedby="projectStatus">
+        <button class="button" id="browseBtn" type="button">Choose folder</button>
+      </div>
+      <div id="projectStatus" class="hint" role="status"></div>
+    </div>
+
+    <div class="field">
+      <div class="label-row">
+        <label for="prompt">What should it do?</label>
+        <button class="button button-quiet button-small" id="loadDefaultBtn" type="button">Use the default prompt</button>
+      </div>
+      <textarea id="prompt" class="input" rows="9" spellcheck="false"></textarea>
+    </div>
+
+    <fieldset>
+      <legend>Tool</legend>
+      <div class="field-row">
+        <div class="field">
+          <label for="tool">AI tool</label>
+          <select id="tool" class="input"></select>
+        </div>
+        <div class="field">
+          <label for="model">Model</label>
+          <select id="model" class="input"></select>
+          <input id="modelText" class="input" type="text" placeholder="CLI default" aria-label="Model name" autocomplete="off" spellcheck="false" hidden>
+        </div>
+        <div class="field" id="effortField">
+          <label for="effort">Effort</label>
+          <select id="effort" class="input"></select>
+        </div>
+      </div>
+      <div id="toolStatus" class="hint" role="status"></div>
+    </fieldset>
+
+    <fieldset>
+      <legend>When</legend>
+      <div class="days" id="dayBar" role="group" aria-label="Days"></div>
+      <div class="field-row">
+        <div class="field" id="runDateField">
+          <label for="runDate">Date</label>
+          <input id="runDate" class="input" type="date">
+        </div>
+        <div class="field">
+          <label for="triggerTime">Time</label>
+          <input id="triggerTime" class="input" type="time" value="05:00">
+        </div>
+      </div>
+      <div class="field" id="repeatField">
+        <label class="check"><input id="repeat" type="checkbox" aria-describedby="repeatHint"> <span>Keep repeating after it succeeds</span></label>
+        <p class="hint" id="repeatHint">Off: the task runs on the chosen days until it succeeds once, then stops.</p>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>History</legend>
+      <div class="field">
+        <label class="check"><input id="context" type="checkbox" aria-describedby="contextHint"> <span>Include recent project history</span></label>
+        <p class="hint" id="contextHint">Recent commits and earlier runs. Uses a few more tokens.</p>
+      </div>
+      <div class="field">
+        <label for="session">Continue an earlier session</label>
+        <select id="session" class="input" aria-describedby="sessionNote"></select>
+        <div id="sessionNote" class="hint" role="status"></div>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>GitHub</legend>
+      <label class="check"><input id="github" type="checkbox" aria-describedby="githubHint githubStatus"> <span>Send the result to GitHub and test it there</span></label>
+      <p class="hint" id="githubHint">Opens a pull request. Nothing is merged automatically.</p>
+      <div id="githubStatus" class="hint" role="status"></div>
+    </fieldset>
+
+    <details id="advanced" class="advanced">
+      <summary>Advanced</summary>
+      <div class="field-row">
+        <div class="field">
+          <label for="isolation">Isolation</label>
+          <select id="isolation" class="input">
+            <option value="worktree">Separate git branch (recommended)</option>
+            <option value="none">None: change the project folder directly</option>
+          </select>
+        </div>
+        <div class="field" id="branchField">
+          <label for="branch">Branch</label>
+          <input id="branch" class="input" type="text" placeholder="auto/... (new for each run)" autocomplete="off" spellcheck="false">
+        </div>
+      </div>
+    </details>
+  </div>
+  <footer class="drawer-foot">
+    <div id="saveStatus" class="save-status" role="status"></div>
+    <button class="button button-primary" id="saveBtn" type="button">Save task</button>
+    <button class="button" id="testRunBtn" type="button">Test run</button>
+    <button class="button button-quiet" id="clearBtn" type="button">Clear</button>
+  </footer>
+</dialog>
+
+<dialog id="detailsDialog" class="drawer" aria-labelledby="detailsTitle">
+  <header class="drawer-head">
+    <h2 id="detailsTitle"></h2>
+    <button class="button button-quiet" id="detailsClose" type="button">Close</button>
+  </header>
+  <div id="detailsBody" class="drawer-body"></div>
+</dialog>
+
+<dialog id="askDialog" class="box" aria-labelledby="askTitle" aria-describedby="askBody">
+  <h2 id="askTitle"></h2>
+  <div id="askBody"></div>
+  <div class="box-actions">
+    <button class="button button-primary" id="askYes" type="button"></button>
+    <button class="button" id="askNo" type="button">Cancel</button>
+  </div>
+</dialog>
+
+<dialog id="workflowDialog" class="box box-wide" aria-labelledby="workflowTitle">
+  <h2 id="workflowTitle">Propose a workflow</h2>
+  <div id="workflowBody"></div>
+  <div class="box-actions">
+    <button class="button button-primary" id="workflowSend" type="button">Open pull request</button>
+    <button class="button" id="workflowClose" type="button">Close</button>
+  </div>
+</dialog>
+
+<div id="notices" class="notices" role="log" aria-label="Messages"></div>
 </body>
 </html>

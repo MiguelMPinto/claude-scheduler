@@ -24,7 +24,7 @@ function writeJson(file, value) {
   for (let attempt = 0; ; attempt++) {
     try { return fs.renameSync(tmp, file); } catch (e) {
       // Windows refuses the rename while another process is reading the target.
-      if (attempt >= 20 || !['EPERM', 'EACCES', 'EBUSY'].includes(e.code)) {
+      if (attempt >= 20 || !IN_USE.includes(e.code)) {
         fs.rmSync(tmp, { force: true });
         throw e;
       }
@@ -33,12 +33,27 @@ function writeJson(file, value) {
   }
 }
 
+const IN_USE = ['EPERM', 'EACCES', 'EBUSY'];
+
 function readJson(file, fallback) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {
-    if (e.code === 'ENOENT') return fallback;
-    throw new Error(`Cannot read ${path.basename(file)}: ${e.message}`);
+  const fail = (e, damaged) => Object.assign(new Error(`Cannot read ${path.basename(file)}: ${e.message}`), { damaged });
+  let bytes;
+  for (let attempt = 0; !bytes; attempt++) {
+    try { bytes = fs.readFileSync(file); } catch (e) {
+      if (e.code === 'ENOENT') return fallback;
+      // Backup and antivirus programs hold files for a moment.
+      if (attempt >= 20 || !IN_USE.includes(e.code)) throw fail(e, false);
+      pause(25);
+    }
   }
+  // Notepad and PowerShell may add a byte order mark or write UTF-16.
+  const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : 'utf-8';
+  try { return JSON.parse(new TextDecoder(encoding).decode(bytes)); } catch (e) { throw fail(e, true); }
 }
+
+const defaultWorktreesDir = () => path.join(process.env.LOCALAPPDATA || os.homedir(), 'claude-scheduler', 'worktrees');
+
+const DAMAGED = 'The record of this task was damaged, so its history is lost. If it had finished, it will run again.';
 
 const PIPES = '\\\\.\\pipe\\';
 const lockName = key => `claude-scheduler-${createHash('sha1').update(path.resolve(key).toLowerCase()).digest('hex')}`;
@@ -63,6 +78,23 @@ async function acquireLock(key, { waitMs = 0, pollMs = 5000 } = {}) {
   }
 }
 
+// These are the names of files, so an id must not lead to another folder.
+const TASK_ID = /^[\w-]+$/;
+
+function checkTasks(tasks) {
+  const fail = problem => { throw new Error(`Cannot read tasks.json: ${problem}`); };
+  if (!Array.isArray(tasks)) fail('it is not a list of tasks');
+  const ids = new Set();
+  tasks.forEach((task, index) => {
+    if (typeof task?.id !== 'string' || !TASK_ID.test(task.id)) fail(`entry ${index + 1} is not a task`);
+    if (ids.has(task.id)) fail(`entry ${index + 1} has the same id as another task`);
+    ids.add(task.id);
+  });
+  return tasks;
+}
+
+const isRecord = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
 function createStore(dataDir) {
   const at = (...parts) => path.join(dataDir, ...parts);
   const tasksFile = at('tasks.json');
@@ -73,18 +105,34 @@ function createStore(dataDir) {
   const taskKey = id => stateFile(id);
 
   function readStateFile(id) {
-    try { return readJson(stateFile(id), {}); } catch (e) {
+    let state = null;
+    try { state = readJson(stateFile(id), null); } catch (e) {
+      if (!e.damaged) throw e; // the content may be fine: setting it aside would lose the history
       // One damaged file must not hide every other task.
       console.error(e.message);
       fs.renameSync(stateFile(id), `${stateFile(id)}.damaged-${Date.now()}`);
-      return {};
     }
+    if (!isRecord(state)) return wasDamaged(id) ? { warning: DAMAGED } : {};
+    return { ...state, history: Array.isArray(state.history) ? state.history.filter(isRecord) : [] };
+  }
+
+  // Until there is a new record.
+  function wasDamaged(id) {
+    try { return fs.readdirSync(at('state')).some(name => name.startsWith(`${id}.json.damaged-`)); } catch { return false; }
   }
 
   // Pass held when the caller holds the task lock: then no run can be in progress.
   function readState(id, { held = false } = {}) {
     const state = { status: 'pending', done: false, attempts: 0, history: [], ...readStateFile(id) };
-    if (['running', 'waiting'].includes(state.status) && (held || !isLocked(taskKey(id)))) {
+    const last = state.history.at(-1);
+    const sending = last?.publish?.status === 'publishing';
+    const busy = ['running', 'waiting'].includes(state.status);
+    if (!(busy || sending) || (!held && isLocked(taskKey(id)))) return state;
+    if (sending) {
+      const publish = { ...last.publish, status: 'failed', reason: 'interrupted', message: 'Sending to GitHub was interrupted.' };
+      state.history = [...state.history.slice(0, -1), { ...last, publish }];
+    }
+    if (busy) {
       const { startedAt, trigger, lastBranch = '', safetyRetryAt } = state;
       state.history = [...state.history, { startedAt, finishedAt: null, ok: false, interrupted: true, trigger, branch: lastBranch }];
       if (new Date(safetyRetryAt || 0) > new Date()) state.nextRetryAt = safetyRetryAt;
@@ -103,13 +151,12 @@ function createStore(dataDir) {
     dataDir,
     logsDir: at('logs'),
     vbsPath: id => at(`run-claude-${id}.vbs`),
-    readTasks: () => readJson(tasksFile, []),
+    readTasks: () => checkTasks(readJson(tasksFile, [])),
     hasTasks: () => fs.existsSync(tasksFile),
     writeTasks: tasks => writeJson(tasksFile, tasks),
     readSettings,
     // Outside the app folder: Claude Code also reads the CLAUDE.md of every parent folder.
-    worktreesDir: () => readSettings().worktreesDir
-      || path.join(process.env.LOCALAPPDATA || os.homedir(), 'claude-scheduler', 'worktrees'),
+    worktreesDir: () => readSettings().worktreesDir || defaultWorktreesDir(),
     taskKey,
     readState,
     writeState,
@@ -117,4 +164,4 @@ function createStore(dataDir) {
   };
 }
 
-module.exports = { createStore, acquireLock };
+module.exports = { createStore, acquireLock, defaultWorktreesDir };

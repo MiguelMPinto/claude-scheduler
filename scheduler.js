@@ -13,6 +13,10 @@ function runPowerShell(script) {
   });
 }
 
+const NEVER_RAN = 267011;
+// Without an offset, JavaScript reads the time as local, which is what Windows means.
+const toIso = local => (local ? new Date(local).toISOString() : null);
+
 function createScheduler({ vbsPath, run = runPowerShell }) {
   const removeMatching = filter => run(psScript([
     `Get-ScheduledTask -TaskPath '\\' | Where-Object { ${filter} } | Unregister-ScheduledTask -Confirm:$false`
@@ -29,16 +33,24 @@ function createScheduler({ vbsPath, run = runPowerShell }) {
     registerRetry: (task, attempt, at) => run(renderRetryScript(task, vbsPath(task.id), attempt, at)),
     unregisterRetry: (task, attempt) => removeMatching(`$_.TaskName -eq ${psSingleQuoted(`${task.taskSchedulerName}-retry${attempt}`)}`),
     remove: name => removeMatching(`$_.TaskName -eq ${psSingleQuoted(name)}`),
-    // Every task this app or its older version created, one "name<TAB>state" per line.
-    list: async () => {
-      const out = await run(psScript([
-        `Get-ScheduledTask -TaskPath '\\' | Where-Object { $_.TaskName -like '${TASK_PREFIX}*' -or $_.TaskName -eq '${LEGACY_TASK_NAME}' } | ForEach-Object { $_.TaskName + "\`t" + $_.State }`
-      ]));
-      return out.split(/\r?\n/).filter(Boolean).map(line => {
-        const [name, state] = line.split('\t');
-        return { name, state };
-      });
-    }
+    // What Windows really has booked for this app or its older version.
+    list: async () => JSON.parse(await run(psScript([
+      `$tasks = @(Get-ScheduledTask -TaskPath '\\' | Where-Object { $_.TaskName -like '${TASK_PREFIX}*' -or $_.TaskName -eq '${LEGACY_TASK_NAME}' })`,
+      '$entries = @(foreach ($task in $tasks) {',
+      '  $info = $null',
+      // One task that cannot be read must not hide the others.
+      '  try { $info = $task | Get-ScheduledTaskInfo } catch { }',
+      '  [pscustomobject]@{',
+      '    name = $task.TaskName; state = [string]$task.State; lastResult = $info.LastTaskResult',
+      "    nextRun = $(if ($info.NextRunTime) { $info.NextRunTime.ToString('s') })",
+      "    lastRun = $(if ($info.LastRunTime) { $info.LastRunTime.ToString('s') })",
+      '  }',
+      '})',
+      'ConvertTo-Json -InputObject $entries -Compress'
+    ]))).map(({ name, state, nextRun, lastRun, lastResult }) => {
+      const ran = lastRun && lastResult !== NEVER_RAN && new Date(lastRun).getFullYear() >= 2000;
+      return { name, state, nextRun: toIso(nextRun), lastRun: ran ? toIso(lastRun) : null, lastResult: ran ? lastResult : null };
+    })
   };
 }
 

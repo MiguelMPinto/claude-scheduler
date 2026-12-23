@@ -2,30 +2,69 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn, execFile } = require('child_process');
-const { TOOLS } = require('./lib');
+const { randomUUID } = require('crypto');
+const { TOOLS, withoutRepository } = require('./lib');
 
-function findOnPath(command, env) {
+const PROBE_MS = 15000;
+const PROBE_CACHE_MS = 10 * 60000;
+const probed = new Map();
+
+function onPath(command, env) {
   const key = Object.keys(env).find(k => k.toLowerCase() === 'path');
-  for (const dir of (env[key] || '').split(path.delimiter).filter(Boolean)) {
-    for (const ext of ['.exe', '.cmd', '.bat']) {
-      const file = path.join(dir.replace(/^"|"$/g, ''), command + ext);
-      if (fs.existsSync(file)) return file;
-    }
-  }
-  return null;
+  return (env[key] || '').split(path.delimiter).filter(Boolean)
+    .flatMap(dir => ['.exe', '.cmd', '.bat'].map(ext => path.join(dir.replace(/^"|"$/g, ''), command + ext)));
+}
+
+// Runs "--version". A file can exist and still not work, such as the shim an editor leaves for a CLI
+// that was never installed. Resolves to { version, timedOut }; version is null when it does not work.
+async function probe(file, env, limitMs) {
+  try {
+    const command = commandLine(file, ['--version']);
+    const { stdout } = await runProgram(command.file, command.args, { env, limitMs, options: command.options });
+    return { version: /\d+(?:\.\d+)+[\w.-]*/.exec(stdout)?.[0] || '', timedOut: false };
+  } catch (e) { return { version: null, timedOut: Boolean(e.timedOut) }; }
+}
+
+async function workingVersion(file, env, limitMs) {
+  const modified = fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs;
+  if (!modified) return { version: null, missing: true };
+  const known = probed.get(file);
+  if (known?.modified === modified && Date.now() - known.at < PROBE_CACHE_MS) return known;
+  const result = await probe(file, env, limitMs);
+  if (result.version !== null) probed.set(file, { ...result, modified, at: Date.now() });
+  return result;
 }
 
 // settings.json may point a tool at a specific executable: {"tools":{"claude":{"path":"..."}}}
-function resolveTool(tool, settings, env) {
-  const spec = TOOLS[tool];
+async function findTool(tool, settings, env, { limitMs = PROBE_MS } = {}) {
+  const { label, command, homeExe } = TOOLS[tool];
   const custom = settings.tools?.[tool]?.path;
-  const home = spec.homeExe && env.USERPROFILE && path.join(env.USERPROFILE, ...spec.homeExe);
-  const file = custom || (home && fs.existsSync(home) ? home : findOnPath(spec.command, env));
-  if (!file || !fs.existsSync(file)) {
-    // Trying again later cannot help, so the runner must not book a retry.
-    throw Object.assign(new Error(`${spec.label} not found${custom ? `: ${custom}` : ' in PATH'}`), { kind: 'missing-cli', retry: false });
+  const home = homeExe && env.USERPROFILE ? [path.join(env.USERPROFILE, ...homeExe)] : [];
+  let slow = false;
+  let broken = false;
+  const files = custom ? [custom] : [...new Set([...home, ...onPath(command, env)])];
+  let others = null;
+  for (const [index, file] of files.entries()) {
+    // One at a time, so that the first good one is the only one that runs. After one that hangs, all at once.
+    if (slow) others ??= new Map(files.slice(index).map(other => [other, workingVersion(other, env, limitMs)]));
+    const { version, timedOut, missing } = await (others?.get(file) || workingVersion(file, env, limitMs));
+    if (version !== null) return { file, version };
+    slow ||= Boolean(timedOut);
+    broken ||= !missing;
   }
-  return file;
+  const reason = slow ? `${label} did not answer in time` : custom ? `${label} ${broken ? 'does not work' : 'not found'}: ${custom}` : `${label} is not installed.`;
+  // Trying again later cannot install it, so the runner must not book a retry. A slow computer can recover.
+  throw Object.assign(new Error(reason), { kind: slow ? 'error' : 'missing-cli', retry: slow });
+}
+
+async function probeTools(settings, env) {
+  const entries = Object.keys(TOOLS).map(async tool => {
+    try {
+      const { version } = await findTool(tool, settings, env);
+      return [tool, { installed: true, version, problem: null }];
+    } catch (e) { return [tool, { installed: false, version: '', problem: e.message }]; }
+  });
+  return Object.fromEntries(await Promise.all(entries));
 }
 
 function commandLine(file, args) {
@@ -46,32 +85,83 @@ function killTree(pid) {
 
 const EXIT_GRACE_MS = 3000;
 
-function runCli({ file, args, cwd, env, prompt, onOutput, timeoutMs, tickMs = 5000, onSuspend = () => {} }) {
+// Windows may already have given the number of an ended process to another program.
+const hasEnded = child => child.exitCode !== null || child.signalCode !== null;
+
+const MARK = 'CLAUDE_SCHEDULER_COMMAND';
+
+// Git Bash breaks the chain of parents of what a hook starts, so taskkill cannot find it. The mark in its
+// environment does.
+function markedProcesses(mark) {
+  const script = `!read mark; for p in /proc/[0-9]*; do grep -qs "$mark" $p/environ && cat $p/winpid; done; true`;
+  return new Promise(resolve => {
+    const child = execFile('git', ['-c', `alias.marked=${script}`, 'marked'], { env: withoutRepository(process.env), windowsHide: true, encoding: 'utf8', timeout: 20000 },
+      (error, stdout) => resolve(error ? [] : stdout.split(/\s+/).filter(Boolean)));
+    child.stdin?.on('error', () => {});
+    child.stdin?.end(`${mark}\n`);
+  });
+}
+
+// Runs a program and resolves to { stdout, stderr }. Something it leaves behind can hold its output open
+// for ever, so only the end of the program itself counts. After limitMs it is ended with all it started.
+function runProgram(file, args, { cwd, env, input = '', limitMs, maxBuffer = 64 * 1024 * 1024, options }) {
+  return new Promise((resolve, reject) => {
+    const mark = randomUUID();
+    let limit = null;
+    let grace = null;
+    let timedOut = false;
+    const child = execFile(file, args, { cwd, env: { ...env, [MARK]: mark }, windowsHide: true, encoding: 'utf8', maxBuffer, ...options }, (error, stdout, stderr) => {
+      clearTimeout(limit);
+      clearTimeout(grace);
+      if (timedOut) return; // answered below, once everything it started has ended
+      if (error) reject(Object.assign(error, { stderr }));
+      else resolve({ stdout, stderr });
+    });
+    const tooSlow = () => reject(Object.assign(new Error(`${path.basename(file)} took too long`), { stderr: '', timedOut: true }));
+    child.once('exit', () => { grace = setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); }, EXIT_GRACE_MS); });
+    child.stdin?.on('error', () => { /* it may end without reading */ });
+    child.stdin?.end(input);
+    limit = setTimeout(async () => {
+      if (hasEnded(child)) return;
+      timedOut = true;
+      await killTree(child.pid);
+      await Promise.all((await markedProcesses(mark)).map(killTree));
+      tooSlow();
+    }, limitMs);
+  });
+}
+
+function runCli({ file, args, cwd, env, prompt, onOutput, timeoutMs, tickMs = 5000, onAlive = () => {}, onSuspend = () => {} }) {
   return new Promise((resolve, reject) => {
     const command = commandLine(file, args);
+    const from = Date.now();
     const child = spawn(command.file, command.args, { cwd, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], ...command.options });
-    let tail = '';
+    // The number is certainly ours as long as the process has not ended.
+    const confirm = () => { if (child.pid && !hasEnded(child)) onAlive({ pid: child.pid, from, to: Date.now() }); };
+    confirm();
+    let ticks = 0;
     let timedOut = false;
     let awake = 0;
     let grace = null;
     let last = Date.now();
+    let lastTick = performance.now();
     // Counts only time the computer was awake, and notices when it slept.
     const timer = setInterval(() => {
+      // Setting the clock must not change the limit.
+      const tick = performance.now();
+      awake += Math.min(tick - lastTick, tickMs * 3);
+      lastTick = tick;
       const gap = Date.now() - last;
       last = Date.now();
-      awake += Math.min(gap, tickMs * 3);
+      if (ticks++ % 12 === 0) confirm();
       if (gap > tickMs + 60000) onSuspend(gap);
-      if (awake >= timeoutMs && !timedOut) {
+      if (awake >= timeoutMs && !timedOut && !hasEnded(child)) {
         timedOut = true;
         killTree(child.pid).then(() => { grace ??= setTimeout(finish, EXIT_GRACE_MS, null); });
       }
     }, tickMs);
-    const collect = decoder => chunk => {
-      onOutput(chunk);
-      tail = (tail + decoder.decode(chunk, { stream: true })).slice(-8000);
-    };
-    child.stdout.on('data', collect(new TextDecoder()));
-    child.stderr.on('data', collect(new TextDecoder()));
+    child.stdout.on('data', chunk => onOutput(chunk, 'stdout'));
+    child.stderr.on('data', chunk => onOutput(chunk, 'stderr'));
     child.stdin.on('error', () => { /* the CLI may exit without reading its input */ });
     child.on('error', e => { clearInterval(timer); reject(e); });
     // A process the CLI left behind can hold its output open, so 'close' may never come.
@@ -80,12 +170,42 @@ function runCli({ file, args, cwd, env, prompt, onOutput, timeoutMs, tickMs = 50
       clearTimeout(grace);
       child.stdout.destroy();
       child.stderr.destroy();
-      resolve({ code, output: tail, timedOut });
+      resolve({ code, timedOut });
     };
     child.on('exit', code => { grace ??= setTimeout(finish, EXIT_GRACE_MS, code); });
     child.on('close', finish);
     child.stdin.end(prompt, 'utf8');
   });
+}
+
+const START_MARGIN_MS = 100;
+
+// The process with this number and those it started, as [{ pid, started, name }]. Windows keeps the number of a
+// parent that ended.
+function processesOf(pid) {
+  const script = `$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process -Filter 'ProcessId=${Number(pid)} or ParentProcessId=${Number(pid)}' | ForEach-Object { "$($_.ProcessId) $($_.CreationDate.ToUniversalTime().ToString('o')) $($_.Name)" }`;
+  return new Promise((resolve, reject) => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script],
+    { encoding: 'utf8', windowsHide: true, timeout: 60000 }, (error, stdout) => {
+      if (error) return reject(error);
+      resolve([...stdout.matchAll(/^(\d+) (\S+) (.*?)\r?$/gm)].map(([, id, date, name]) => ({ pid: Number(id), started: Date.parse(date), name })));
+    }));
+}
+
+// When a runner dies, Windows ends the CLI it started, but not what that CLI started: behind an npm .cmd
+// file, that is the agent itself. Between "from" and "to" the number belonged to our process for certain, so
+// whatever started then is ours and is ended. Returns the number and name of a process that may be ours or not, or null.
+async function endLeftover({ pid, from, to }) {
+  let found;
+  try { found = await processesOf(pid); } catch { return String(pid); }
+  const isOurs = ({ started }) => started >= from - START_MARGIN_MS && started <= to + START_MARGIN_MS;
+  // Another program may have received the number since.
+  const other = found.find(item => item.pid === pid && from && to && !isOurs(item));
+  const unclear = found.find(item => item !== other && !isOurs(item) && !(item.started < from) && !(other && item.started >= other.started));
+  const describe = item => `${item.pid}, ${item.name}`;
+  if (unclear) return describe(unclear);
+  await Promise.all(found.filter(isOurs).map(item => killTree(item.pid)));
+  const left = (await processesOf(pid).catch(() => found)).find(isOurs);
+  return left ? describe(left) : null;
 }
 
 // Asks Windows to stay awake for as long as this process lives or until stop() is called.
@@ -105,4 +225,4 @@ function keepAwake(onError) {
   return () => { stopped = true; child.kill(); };
 }
 
-module.exports = { resolveTool, runCli, keepAwake };
+module.exports = { killTree, runProgram, findTool, probeTools, runCli, endLeftover, keepAwake };
