@@ -22,6 +22,9 @@ const RUN_TIMEOUT_MS = 60 * MINUTE;
 const LONG_RUN_TIMEOUT_MS = 290 * MINUTE; // a run with a usage limit: less than the 5-hour window it works in
 const LOCK_WAIT_MS = 4 * 60 * MINUTE;
 const SAVE_LIMIT_MS = 2 * MINUTE;
+const PUBLISH_MARGIN_MS = 20 * MINUTE; // to commit, save and publish after the agent
+const BUSY_DELAY_MINUTES = 15;
+const BUSY = 'Another task kept this project busy for too long';
 const SUMMARY_LENGTH = 600;
 const WINDOW_HOURS = { '5-hour': 5, weekly: 24 }; // how long until a limit may have renewed
 const NO_READINGS = 'No usage readings arrived, so the limit was not checked.';
@@ -33,6 +36,12 @@ const MESSAGES = {
   network: 'The CLI could not reach its service.',
   timeout: 'The run exceeded the time limit and was stopped.'
 };
+
+const runLimit = task => (task.usageLimit ? LONG_RUN_TIMEOUT_MS : RUN_TIMEOUT_MS);
+
+// All the waiting of one launch, so that the longest run still ends before Windows ends this process.
+const waitBudgetMs = task => Math.min(LOCK_WAIT_MS, SCHEDULER_LIMIT_HOURS * 60 * MINUTE - runLimit(task) - PUBLISH_MARGIN_MS);
+const waitLeft = (task, launchedAt, budget = waitBudgetMs(task)) => Math.max(0, launchedAt.getTime() + budget - Date.now());
 
 function stamp(date) {
   const p = n => String(n).padStart(2, '0');
@@ -114,12 +123,12 @@ async function postpone(task, store, scheduler, startedAt, reason) {
 }
 
 async function runTask(id, options) {
-  const { store, scheduler, manual = false, watch = false, lockWaitMs = LOCK_WAIT_MS, lockPollMs } = options;
+  const { store, scheduler, manual = false, watch = false, lockWaitMs, lockPollMs } = options;
   const launchedAt = new Date();
   const task = store.readTasks().find(item => item.id === id);
   if (!task) return 2;
   // A test run may be in progress: a scheduled run waits for it, so that its turn is not lost.
-  const release = await acquireLock(store.taskKey(id), { waitMs: manual || watch ? 0 : lockWaitMs, pollMs: lockPollMs });
+  const release = await acquireLock(store.taskKey(id), { waitMs: manual || watch ? 0 : waitLeft(task, launchedAt, lockWaitMs), pollMs: lockPollMs });
   if (!release) {
     if (watch) return 0; // the run is alive
     if (!manual) await postpone(task, store, scheduler, launchedAt, 'Another run of this task did not finish in time.');
@@ -147,7 +156,7 @@ async function watched(task, previous) {
 async function runLocked(id, options, launchedAt, atEnd) {
   const {
     store, scheduler, env = process.env, manual = false, watch = false, retry = watch, keepAwake: stayAwake = true,
-    startAwake = () => {}, timeoutMs, tickMs, aliveMs = ALIVE_MS, lockWaitMs = LOCK_WAIT_MS, lockPollMs, saveLimitMs = SAVE_LIMIT_MS
+    startAwake = () => {}, timeoutMs, tickMs, aliveMs = ALIVE_MS, lockWaitMs, lockPollMs, saveLimitMs = SAVE_LIMIT_MS
   } = options;
   // Everything may have changed while waiting for the lock.
   const findTask = () => store.readTasks().find(item => item.id === id);
@@ -313,7 +322,7 @@ async function runLocked(id, options, launchedAt, atEnd) {
       return runCli({
         file, args: buildToolArgs(task, branch, context), cwd, prompt: buildInput(task, branch, context.text), tickMs,
         env: { ...agentEnv(task, env), ...(task.usageLimit && { CLAUDE_SCHEDULER_USAGE: usageFile }) },
-        timeoutMs: timeoutMs ?? (task.usageLimit ? LONG_RUN_TIMEOUT_MS : RUN_TIMEOUT_MS),
+        timeoutMs: timeoutMs ?? runLimit(task),
         shouldStop: watchUsage,
         onOutput: output.push,
         onAlive: rememberAgent,
@@ -380,9 +389,43 @@ async function runLocked(id, options, launchedAt, atEnd) {
     return { ok: true, kind: null, code: 0 };
   };
 
+  const persist = async write => {
+    for (const limit = performance.now() + saveLimitMs; ;) {
+      try { return write(); } catch (e) {
+        log.line(`Saving the result failed: ${e.message}`);
+        if (performance.now() >= limit) throw e;
+        await sleep(1000);
+      }
+    }
+  };
+
+  // The project stayed busy, which is no failure of this task: the same attempt starts later. It is
+  // booked before the date is saved, and only then goes the safety retry, which has another number.
+  const postponeBusy = async () => {
+    const used = attempts - 1;
+    const at = new Date(Date.now() + BUSY_DELAY_MINUTES * MINUTE);
+    log.line(`${BUSY}.`);
+    const booked = await background('Booking the retry', () => scheduler.registerRetry(task, used, at));
+    if (booked) log.line(`Next attempt: ${at.toString()}`);
+    await persist(() => store.writeState(id, {
+      ...previous, status: 'pending', done: false, attempts: used, agent: null, safetyRetryAt: null,
+      nextRetryAt: booked ? at.toISOString() : state.safetyRetryAt,
+      warning: `${BUSY}.`,
+      // A first attempt starts a branch of its own, not more work on the branch of an earlier run.
+      ...(!retry && { branch: '', base: null, baseBranch: null, existing: [] })
+    }));
+    if (booked) {
+      wake();
+      if (safetyRetry) await background('Removing the safety retry', () => scheduler.unregisterRetry(task, attempts));
+    }
+    if (watching) await background('Removing the watch', () => scheduler.unregisterWatch(task));
+    return 0;
+  };
+
   if (stayAwake) atEnd(keepAwake(message => log.line(`Cannot keep the computer awake: ${message}`)));
   let result = null;
   let release = null;
+  let busy = false;
   try {
     if (previous.agent) {
       const unclear = await endLeftover(previous.agent);
@@ -392,15 +435,20 @@ async function runLocked(id, options, launchedAt, atEnd) {
     const problem = projectDirError(task.projectDir);
     if (problem) throw new Error(problem);
     const repo = task.isolation === 'none' ? null : await inspectRepo(task.projectDir);
-    release = await acquireLock(await checkoutOf(task.projectDir), { waitMs: lockWaitMs, pollMs: lockPollMs });
-    if (!release) throw new Error('Another task kept this project busy for too long');
+    release = await acquireLock(await checkoutOf(task.projectDir), { waitMs: waitLeft(task, launchedAt, lockWaitMs), pollMs: lockPollMs });
+    if (!release && manual) throw new Error(BUSY);
     const current = findTask();
-    if (manual || (current && isPending({ ...current, done: previous.done }))) result = await execute(current || task, repo);
+    if (manual || (current && isPending({ ...current, done: previous.done }))) {
+      if (release) result = await execute(current || task, repo);
+      else busy = true;
+    }
   } catch (e) {
     result = { ok: false, kind: e.kind || 'error', retry: e.retry !== false, code: null, message: e.message };
   } finally {
     if (release) await release();
   }
+
+  if (busy) return postponeBusy();
 
   if (!result) {
     log.line('The task was disabled while it waited. Nothing was run.');
@@ -452,13 +500,7 @@ async function runLocked(id, options, launchedAt, atEnd) {
   });
   // Saved before anything else: without it, finished work would be done and paid for again. If this process
   // ends anywhere below, Windows has at most one start too many, and that one sees the result and does nothing.
-  for (const limit = performance.now() + saveLimitMs; ;) {
-    try { saveResult(); break; } catch (e) {
-      log.line(`Saving the result failed: ${e.message}`);
-      if (performance.now() >= limit) throw e;
-      await sleep(1000);
-    }
-  }
+  await persist(saveResult);
   if (retrying || later) {
     const at = new Date(Date.now() + (later ? result.notRun * 60 : delay) * MINUTE);
     if (await background('Booking the retry', () => scheduler.registerRetry(task, used, at))) {
@@ -505,4 +547,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { runTask };
+module.exports = { runTask, waitBudgetMs, RUN_TIMEOUT_MS, LONG_RUN_TIMEOUT_MS };

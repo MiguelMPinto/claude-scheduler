@@ -5,8 +5,10 @@ const fs = require('fs');
 const path = require('path');
 const { spawn, execFileSync } = require('child_process');
 const { acquireLock } = require('../store');
+const { checkoutOf } = require('../git');
+const { SCHEDULER_LIMIT_HOURS } = require('../lib');
 const { sandbox } = require('./helpers/sandbox');
-const { runTask } = require('../runner');
+const { runTask, waitBudgetMs, RUN_TIMEOUT_MS, LONG_RUN_TIMEOUT_MS } = require('../runner');
 
 const usageLine = (hours, week) => JSON.stringify({
   type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: { five_hour: { utilization: hours }, seven_day: { utilization: week } } }
@@ -283,6 +285,83 @@ test('a task disabled while it waits for the project does not run', async t => {
   assert.equal(await pending, 0);
   assert.equal(s.calls().length, 0);
   assert.equal(s.store.readState('task-0001').status, 'pending');
+});
+
+test('waits plus the longest run fit the limit of the scheduler', () => {
+  for (const [task, run] of [[{}, RUN_TIMEOUT_MS], [{ usageLimit: 90 }, LONG_RUN_TIMEOUT_MS]]) {
+    assert.ok(waitBudgetMs(task) > 0 && waitBudgetMs(task) <= 4 * 3600000);
+    assert.ok(waitBudgetMs(task) + run + 20 * 60000 <= SCHEDULER_LIMIT_HOURS * 3600000);
+  }
+});
+
+const keepBusy = async (t, s) => t.after(await acquireLock(await checkoutOf(s.repo)));
+const busy = s => ({ ...s.options, lockWaitMs: 50, lockPollMs: 20 });
+const bookings = s => s.scheduled.map(([name, , attempt]) => [name, attempt]);
+
+test('a busy project postpones without using an attempt or failing', async t => {
+  const s = sandbox(t);
+  s.store.writeTasks([s.task()]);
+  s.store.writeState('task-0001', { status: 'succeeded', done: true, attempts: 1, branch: 'auto/old', base: 'abc' });
+  s.store.writeTasks([s.task({ repeat: true })]);
+  await keepBusy(t, s);
+  let saved;
+  const book = s.scheduler.registerRetry;
+  s.scheduler.registerRetry = async (...args) => {
+    if (args[1] === 0) saved = s.store.readState('task-0001').nextRetryAt;
+    return book(...args);
+  };
+  assert.equal(await runTask('task-0001', busy(s)), 0);
+  assert.equal(saved, null); // booked in Windows before its date is saved
+  const state = s.store.readState('task-0001');
+  assert.deepEqual([state.status, state.done, state.attempts, state.history.length, state.lastError ?? null], ['pending', false, 0, 0, null]);
+  assert.ok(!state.branch); // the next start is a new run, not more work on the old one
+  assert.match(state.warning, /busy/);
+  const wait = new Date(state.nextRetryAt) - Date.now();
+  assert.ok(wait > 14 * 60000 && wait <= 15 * 60000);
+  assert.deepEqual(bookings(s), [['retry', 1], ['retry', 0], ['unretry', 1]]);
+  assert.equal(s.calls().length, 0);
+});
+
+test('a later attempt postponed by a busy project keeps its number and its branch', async t => {
+  const s = sandbox(t);
+  s.store.writeTasks([s.task()]);
+  s.store.writeState('task-0001', { status: 'failed', done: false, attempts: 2, branch: 'auto/x', base: 'abc' });
+  await keepBusy(t, s);
+  assert.equal(await runTask('task-0001', { ...busy(s), retry: true }), 0);
+  const state = s.store.readState('task-0001');
+  assert.deepEqual([state.attempts, state.branch, state.base], [2, 'auto/x', 'abc']);
+  assert.deepEqual(bookings(s), [['retry', 3], ['retry', 2], ['unretry', 3]]);
+});
+
+test('the safety retry stays when a postponed start cannot be booked', async t => {
+  const s = sandbox(t);
+  s.store.writeTasks([s.task()]);
+  await keepBusy(t, s);
+  const book = s.scheduler.registerRetry;
+  s.scheduler.registerRetry = async (...args) => { if (args[1] === 0) throw new Error('no'); return book(...args); };
+  await runTask('task-0001', busy(s));
+  assert.ok(new Date(s.store.readState('task-0001').nextRetryAt) - Date.now() > 5 * 3600000);
+  assert.deepEqual(bookings(s), [['retry', 1]]);
+});
+
+test('a manual run on a busy project still fails with the reason', async t => {
+  const s = sandbox(t);
+  s.store.writeTasks([s.task()]);
+  await keepBusy(t, s);
+  assert.notEqual(await runTask('task-0001', { ...busy(s), manual: true }), 0);
+  assert.match(s.store.readState('task-0001').lastError, /busy/);
+  assert.deepEqual(s.scheduled, []);
+});
+
+test('the wait for the task and the wait for the project share one budget', async t => {
+  const s = sandbox(t);
+  s.store.writeTasks([s.task()]);
+  await keepBusy(t, s);
+  const release = await acquireLock(s.store.taskKey('task-0001'));
+  setTimeout(release, 4500);
+  const started = Date.now();
+  await runTask('task-0001', { ...s.options, lockWaitMs: 5000, lockPollMs: 20 });
+  assert.ok(Date.now() - started < 8000, `${Date.now() - started} ms`);
 });
 
 test('a scheduled run that never gets its turn is booked again', async t => {
