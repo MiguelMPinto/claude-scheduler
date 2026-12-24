@@ -952,6 +952,32 @@ test('a worktree that was only half created is completed before the agent starts
   assert.equal(s.git('diff', '--name-status', 'main', branch), 'A\tnew.txt');
 });
 
+// What a git command leaves when it is ended halfway.
+const lockIndex = s => {
+  const file = path.join(s.root, 'lock.js');
+  fs.writeFileSync(file, "const fs = require('fs'); fs.writeFileSync(require('child_process').execSync('git rev-parse --absolute-git-dir').toString().trim() + '/index.lock', '');");
+  return `"${process.execPath}" "${file}"`;
+};
+
+test('a stopped run commits despite an index.lock left in its worktree', async t => {
+  const s = sandbox(t);
+  s.setCli({ write: 'new.txt', script: lockIndex(s), sleep: 120000 });
+  s.store.writeTasks([s.task()]);
+  await runTask('task-0001', { ...s.options, timeoutMs: 8000, tickMs: 100 });
+  const state = s.store.readState('task-0001');
+  assert.equal(state.lastErrorKind, 'timeout');
+  assert.doesNotMatch(state.warning || '', /Worktree kept|may still be working/);
+  assert.equal(s.git('show', `${state.branch}:new.txt`), 'made by agent');
+});
+
+test('a run that ended by itself keeps index.lock', async t => {
+  const s = sandbox(t);
+  s.setCli({ write: 'new.txt', script: lockIndex(s) });
+  s.store.writeTasks([s.task()]);
+  await runTask('task-0001', s.options);
+  assert.match(s.store.readState('task-0001').warning, /Worktree kept[\s\S]*index\.lock/);
+});
+
 test('an unclear mix of missing and changed files stops the run before the agent', async t => {
   const s = sandbox(t, { cli: { write: 'new.txt' } });
   const { branch, tree } = interrupted(s, ['--no-checkout']);

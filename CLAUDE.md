@@ -42,6 +42,7 @@ Flow: Task Scheduler -> `wscript //B run-claude-<id>.vbs` (hidden, returns the e
 
 - The prompt is executed directly in one CLI call and always goes through stdin, never the command line.
 - Runs happen in a worktree on a separate branch. Never commit to the user's branch or touch their checkout.
+- Only after the runner stopped a CLI itself and ended all that carries the mark of the run does it remove the worktree's `index.lock` before committing. It ends no other process.
 - Remove worktrees only through `removeWorktree`. It drops links first, because `git worktree remove` deletes the files behind a junction.
 - Worktrees live outside the app folder (`%LOCALAPPDATA%\claude-scheduler\worktrees`), or the agent would also read this CLAUDE.md.
 - Never delete a worktree whose content is not fully in its branch: uncommitted files, nested repositories, or a branch the agent switched to. Keep it and warn.

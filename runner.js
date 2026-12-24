@@ -8,7 +8,7 @@ const { createStore, acquireLock } = require('./store');
 const { createScheduler } = require('./scheduler');
 const {
   git, checkoutOf, inspectRepo, prepareWorktree, commitAll, removeWorktree, dropEmptyBranch, branchStats, branchExists,
-  takeSnapshot, commitsFromBefore, changedRefs
+  takeSnapshot, commitsFromBefore, changedRefs, gitDirOf, unlockIndex
 } = require('./git');
 const { findTool, runCli, endLeftover, keepAwake } = require('./cli');
 const { startAwake } = require('./awake');
@@ -79,6 +79,8 @@ async function runIsolated({ task, repo, branch, store, startedAt, log, outcome,
   log.line(`Branch: ${branch}`);
   log.line(`Worktree: ${worktree}`);
   const cwd = path.join(worktree, repo.prefix);
+  // Asked before the agent can change what the folder points at.
+  const gitDir = await gitDirOf(worktree);
   try {
     // The project may be a subfolder that is not committed yet.
     fs.mkdirSync(cwd, { recursive: true });
@@ -89,6 +91,7 @@ async function runIsolated({ task, repo, branch, store, startedAt, log, outcome,
         await git(repo.top, ['worktree', 'prune']);
         throw Object.assign(new Error(`The folder ${worktree} was deleted during the run. What was committed before is in the branch.`), { gone: true });
       }
+      if (outcome.stopped) unlockIndex(gitDir);
       if (await commitAll(repo.top, worktree, branch, `Automated changes (${TOOLS[task.tool].label})`)) log.line('Committed the remaining changes.');
       await removeWorktree(repo.top, worktree, start);
     } catch (e) {
@@ -317,9 +320,9 @@ async function runLocked(id, options, launchedAt, atEnd) {
       if (reached) limit = `Stopped at ${reached[1]}% of the ${reached[0]} limit. The work may not be finished.`;
       return Boolean(reached);
     };
-    const start = cwd => {
+    const start = async cwd => {
       log.line(`Tool: ${task.tool} (${file})${task.model ? `, model ${task.model}` : ''}${task.effort ? `, effort ${task.effort}` : ''}${task.permissions ? `, permissions ${task.permissions}` : ''}${task.usageLimit ? `, up to ${task.usageLimit}% of the usage limit` : ''}`);
-      return runCli({
+      const run = await runCli({
         file, args: buildToolArgs(task, branch, context), cwd, prompt: buildInput(task, branch, context.text), tickMs,
         env: { ...agentEnv(task, env), ...(task.usageLimit && { CLAUDE_SCHEDULER_USAGE: usageFile }) },
         timeoutMs: timeoutMs ?? runLimit(task),
@@ -328,6 +331,9 @@ async function runLocked(id, options, launchedAt, atEnd) {
         onAlive: rememberAgent,
         onSuspend: gap => log.line(`The computer was asleep for about ${Math.round(gap / MINUTE)} minutes.`)
       });
+      // Ended by us, all of it: then what it left behind can safely be removed.
+      outcome.stopped = (run.stopped || run.timedOut) && !run.left;
+      return run;
     };
     if (repo) details.repo = await projectRepo(task.projectDir, env);
     const before = repo && await takeSnapshot(repo.top, branch);
@@ -349,7 +355,10 @@ async function runLocked(id, options, launchedAt, atEnd) {
       if (names.length) changed = `Changed during the run: ${names.slice(0, 5).join(', ')}${names.length > 5 ? ` and ${names.length - 5} more` : ''}.`;
     });
     const outOfTime = task.usageLimit && run.timedOut && 'Stopped after its longest time. The work may not be finished.';
-    outcome.warning = [run.stopped && limit, outOfTime, outcome.warning, changed, context.warning].filter(Boolean).join(' ') || null;
+    const survivors = run.left && (run.left.length
+      ? `A program of this run may still be working (process ${run.left.join(', ')}). End it or restart the computer.`
+      : 'Could not look for programs that this run left behind.');
+    outcome.warning = [run.stopped && limit, outOfTime, survivors, outcome.warning, changed, context.warning].filter(Boolean).join(' ') || null;
     const asked = run.stopped || outOfTime; // so not a failure
     const result = asked ? { ok: true, kind: null, code: 0 }
       : { ...classifyResult({ tool: task.tool, code: run.code, output: tail, error, timedOut: run.timedOut, answered }), code: run.code };

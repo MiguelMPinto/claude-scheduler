@@ -122,6 +122,32 @@ test('runCli: a CLI that finished just before the limit did not exceed it', asyn
   assert.deepEqual(await cli(LEAVES_ONE, { timeoutMs: 1500 }), { code: 0, timedOut: false });
 });
 
+test('runCli: stopping ends a process whose chain of parents is broken', async t => {
+  const f = folder(t);
+  const pidFile = path.join(f.root, 'pid');
+  const sleeper = path.join(f.root, 'sleeper.js');
+  fs.writeFileSync(sleeper, `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 60000);`);
+  const posix = file => file.replaceAll('\\', '/');
+  // Git Bash ends right away, so taskkill cannot get from the CLI to what it left in the background.
+  const alias = `alias.leave=!"${posix(process.execPath)}" "${posix(sleeper)}" >/dev/null 2>&1 &`;
+  const script = `require('child_process').execFileSync('git', ['-c', ${JSON.stringify(alias)}, 'leave']); setTimeout(() => {}, 60000);`;
+  const written = () => { try { return Number(fs.readFileSync(pidFile, 'utf8')); } catch { return 0; } };
+  let pid = 0;
+  // Never with 0, which is this process.
+  const alive = () => { try { return pid > 0 && process.kill(pid, 0); } catch { return false; } };
+  t.after(() => { if (alive()) process.kill(pid); });
+  const run = await cli(script, { timeoutMs: 60000, shouldStop: () => Boolean(pid = written()) });
+  assert.deepEqual([run.stopped, run.left], [true, undefined]);
+  assert.equal(alive(), false);
+});
+
+test('runCli: a stop says what of the run it could not end, or could not look for', async () => {
+  const sleeps = 'setTimeout(() => {}, 60000)';
+  // A number that no process has.
+  assert.deepEqual((await cli(sleeps, { timeoutMs: 100, markedProcesses: async () => ['999999996'] })).left, ['999999996']);
+  assert.deepEqual((await cli(sleeps, { timeoutMs: 100, markedProcesses: async () => null })).left, []);
+});
+
 test('runCli: setting the clock back gives no extra time', async t => {
   const real = Date.now;
   t.mock.method(Date, 'now', () => real() - 3600000);

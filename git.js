@@ -71,6 +71,10 @@ async function completeWorktree(top, dir) {
   fs.writeFileSync(path.join(gitDir, READY), '');
 }
 
+const gitDirOf = dir => git(dir, ['rev-parse', '--absolute-git-dir']);
+// A git command that is ended halfway leaves this, and nothing can be committed while it is there.
+const unlockIndex = gitDir => fs.rmSync(path.join(gitDir, 'index.lock'), { force: true });
+
 // Starts a new branch at "from", if that branch exists, or at the current commit. "base" is the commit
 // a new branch started at, or null when the branch already existed. "tip" is the commit of the branch now.
 async function prepareWorktree({ top, branch, from, dir, ownedRoot }) {
@@ -229,6 +233,6 @@ async function removeWorktree(top, dir, base = null) {
 }
 
 module.exports = {
-  git, TOO_SLOW, branchExists, checkoutOf, inspectRepo, prepareWorktree, commitAll, removeWorktree, dropEmptyBranch, branchStats,
+  git, TOO_SLOW, branchExists, checkoutOf, inspectRepo, prepareWorktree, commitAll, gitDirOf, unlockIndex, removeWorktree, dropEmptyBranch, branchStats,
   takeSnapshot, commitsFromBefore, changedRefs
 };
