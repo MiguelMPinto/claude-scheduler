@@ -143,3 +143,15 @@ test('findTool: after one that hangs the others are tried together, and a good o
   const [b, d] = ['b', 'd'].map(name => fs.statSync(started(name)).mtimeMs);
   assert.ok(Math.abs(d - b) < 8000, `${d - b} ms`);
 });
+
+test('keepAwake acOnly releases on battery', () => {
+  const { awakeScript } = require('../cli');
+  const script = awakeScript({ pid: 123, acOnly: true });
+  assert.match(script, /Get-Process -Id 123 /);
+  assert.match(script, /PowerLineStatus -eq 'Offline'/);
+  assert.match(script, /0x80000000/);
+  assert.match(script, /0x80000001/);
+  // During a run it is asked for on battery too.
+  assert.doesNotMatch(awakeScript({ pid: 123 }), /PowerLineStatus/);
+  assert.doesNotMatch(script + awakeScript({ pid: 123 }), /powercfg/);
+});

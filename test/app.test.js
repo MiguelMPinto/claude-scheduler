@@ -52,7 +52,7 @@ function fakes() {
   return f;
 }
 
-async function server(t, { fail = {}, ready } = {}) {
+async function server(t, { fail = {}, ready, startAwake } = {}) {
   const s = sandbox(t);
   const f = fakes();
   const windows = new Map(); // what Task Scheduler would hold
@@ -71,7 +71,7 @@ async function server(t, { fail = {}, ready } = {}) {
   const started = [];
   const app = createApp({
     store: s.store, scheduler, token: TOKEN, startRunner: id => started.push(id), ready, now: () => f.now,
-    github: f.github, sessions: f.sessions, tools: f.tools
+    github: f.github, sessions: f.sessions, tools: f.tools, startAwake
   });
   const listener = app.listen(0, '127.0.0.1');
   await new Promise(resolve => listener.once('listening', resolve));
@@ -1119,4 +1119,23 @@ test('a project folder that does not answer does not stop the server', async t =
   const reply = await s.request('PUT', `/api/tasks/${task.id}`, { projectDir: 'C:\\dead' });
   assert.match(reply.error, /took too long to answer/);
   assert.ok(!sync.mock.calls.some(call => String(call.arguments[0]).includes('dead')));
+});
+
+test('saving starts the helper; a task without stayAwake means off', async t => {
+  let starts = 0;
+  const s = await server(t, { startAwake: () => { starts++; } });
+  const { task } = await s.request('POST', '/api/tasks', s.input());
+  assert.equal(task.stayAwake, false);
+  assert.equal(starts, 1);
+  const { task: saved } = await s.request('PUT', `/api/tasks/${task.id}`, { stayAwake: true });
+  assert.equal(saved.stayAwake, true);
+  assert.equal(starts, 2);
+  await s.request('POST', `/api/tasks/${task.id}/reset`);
+  assert.equal(starts, 3);
+  assert.match((await s.request('PUT', `/api/tasks/${task.id}`, { stayAwake: 'yes' })).error, /STAYAWAKE/);
+});
+
+test('a helper that cannot start does not stop a save', async t => {
+  const s = await server(t, { startAwake: () => { throw new Error('no'); } });
+  assert.ok((await s.request('POST', '/api/tasks', s.input({ stayAwake: true }))).task);
 });

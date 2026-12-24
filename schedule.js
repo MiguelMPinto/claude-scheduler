@@ -58,5 +58,38 @@
     return null;
   }
 
-  return { dateKey, isPending, plannedOn, nextOccurrences, lastOccurrence };
+  const HOLD_BEFORE_MS = 12 * 3600000;
+  const HOLD_AFTER_MS = 10 * 60000;
+
+  function firstStartFrom(task, from) {
+    if (Array.isArray(task.days) && task.days.length === 0) {
+      const [y, m, d] = String(task.runDate || '').split('-').map(Number);
+      const at = atTime(new Date(y, m - 1, d), task.triggerTime);
+      return at >= from ? at : null;
+    }
+    for (let i = 0; i <= 7; i++) {
+      const day = new Date(from.getFullYear(), from.getMonth(), from.getDate() + i);
+      if (runsOn(task, day) && atTime(day, task.triggerTime) >= from) return atTime(day, task.triggerTime);
+    }
+    return null;
+  }
+
+  // The starts that the computer is to be kept awake for, of the tasks that ask for it: the next
+  // one and the booked retries, each until ten minutes after it. "states" is by task id.
+  function awaitedStarts(tasks, states, now) {
+    const from = new Date(now.getTime() - HOLD_AFTER_MS);
+    return tasks.flatMap(task => {
+      const state = states[task.id] || {};
+      if (!task.stayAwake || !isPending({ ...task, done: state.done })) return [];
+      const retries = [state.nextRetryAt, state.safetyRetryAt].filter(Boolean).map(at => new Date(at));
+      return [firstStartFrom(task, from), ...retries].filter(at => at && at >= from);
+    });
+  }
+
+  // A repeating task must not keep a laptop up for days, so only the last hours before a start count.
+  function mustHold(tasks, states, now) {
+    return awaitedStarts(tasks, states, now).some(at => at - now <= HOLD_BEFORE_MS);
+  }
+
+  return { dateKey, isPending, plannedOn, nextOccurrences, lastOccurrence, awaitedStarts, mustHold };
 });

@@ -1065,3 +1065,20 @@ for (const kind of ['uncaughtException', 'unhandledRejection'])
     const [log] = fs.readdirSync(s.store.logsDir);
     assert.match(fs.readFileSync(path.join(s.store.logsDir, log), 'utf8'), /ERROR \(crash\): Error: boom[\s\S]* at /);
   });
+
+test('booking a retry starts the helper that keeps the computer awake', async t => {
+  const s = sandbox(t, { cli: { code: 1 } });
+  s.store.writeTasks([s.task({ stayAwake: true })]);
+  const seen = [];
+  const startAwake = () => {
+    const state = s.store.readState('task-0001', { held: true });
+    seen.push(state.nextRetryAt || state.safetyRetryAt);
+    throw new Error('it must not matter');
+  };
+  assert.equal(await runTask('task-0001', { ...s.options, startAwake }), 1);
+  assert.equal(seen.length, 2); // the safety retry, then the next attempt
+  assert.ok(seen.every(Boolean));
+  s.store.writeTasks([s.task()]);
+  await runTask('task-0001', { ...s.options, startAwake, retry: true });
+  assert.equal(seen.length, 2);
+});

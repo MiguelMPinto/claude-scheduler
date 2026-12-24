@@ -324,7 +324,7 @@ function validateTaskInput(task, now = new Date(), { allowPast = false } = {}) {
 }
 
 // Tasks saved by older versions have none of these.
-function optionError({ tool, effort, permissions, usageLimit, context, session, github, isolation }) {
+function optionError({ tool, effort, permissions, usageLimit, context, session, github, isolation, stayAwake }) {
   if (effort && !TOOLS[tool].efforts.includes(effort)) return 'Invalid EFFORT';
   if (permissions && !TOOLS[tool].permissions.some(([id]) => id === permissions)) return 'Invalid PERMISSIONS';
   const percentage = Number.isInteger(usageLimit) && usageLimit >= 10 && usageLimit <= 95 && TOOLS[tool].reportsUsage;
@@ -332,6 +332,7 @@ function optionError({ tool, effort, permissions, usageLimit, context, session, 
   if (context !== undefined && typeof context !== 'boolean') return 'Invalid CONTEXT';
   if (session && !(SESSION_TOOLS.includes(session.tool) && UUID.test(session.id))) return 'Invalid SESSION';
   if (github !== undefined && typeof github !== 'boolean') return 'Invalid GITHUB';
+  if (stayAwake !== undefined && typeof stayAwake !== 'boolean') return 'Invalid STAYAWAKE';
   return github && isolation === 'none' ? 'GITHUB needs a separate git branch' : null;
 }
 

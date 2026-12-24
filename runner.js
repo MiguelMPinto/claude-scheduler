@@ -11,6 +11,7 @@ const {
   takeSnapshot, commitsFromBefore, changedRefs
 } = require('./git');
 const { findTool, runCli, endLeftover, keepAwake } = require('./cli');
+const { startAwake } = require('./awake');
 const { createOutput } = require('./output');
 const { buildContext } = require('./sessions');
 const { publishRun, projectRepo, NOT_SENT } = require('./github');
@@ -135,7 +136,7 @@ const isOver = task => !task.repeat && task.days.length > 0;
 async function runLocked(id, options, launchedAt, atEnd) {
   const {
     store, scheduler, env = process.env, manual = false, retry = false, keepAwake: stayAwake = true,
-    timeoutMs, tickMs, aliveMs = ALIVE_MS, lockWaitMs = LOCK_WAIT_MS, lockPollMs, saveLimitMs = SAVE_LIMIT_MS
+    startAwake = () => {}, timeoutMs, tickMs, aliveMs = ALIVE_MS, lockWaitMs = LOCK_WAIT_MS, lockPollMs, saveLimitMs = SAVE_LIMIT_MS
   } = options;
   // Everything may have changed while waiting for the lock.
   const findTask = () => store.readTasks().find(item => item.id === id);
@@ -195,13 +196,21 @@ async function runLocked(id, options, launchedAt, atEnd) {
     }
   }
 
+  // After a retry is booked and saved. It never affects the run.
+  const wake = () => {
+    try { if (task.stayAwake) startAwake(); } catch (e) { log.line(`Cannot keep the computer awake: ${e.message}`); }
+  };
+
   const delay = manual ? null : retryDelayMinutes(attempts);
   let safetyRetry = false;
   if (delay !== null) {
     // If the computer shuts down mid-run nobody else would notice, so book a retry before starting.
     const fallback = new Date(Date.now() + SCHEDULER_LIMIT_HOURS * 60 * MINUTE);
     safetyRetry = await background('Booking the safety retry', () => scheduler.registerRetry(task, attempts, fallback));
-    if (safetyRetry) save({ safetyRetryAt: fallback.toISOString() });
+    if (safetyRetry) {
+      save({ safetyRetryAt: fallback.toISOString() });
+      wake();
+    }
   }
 
   // What the history keeps about this run, besides its result.
@@ -389,6 +398,7 @@ async function runLocked(id, options, launchedAt, atEnd) {
     if (await background('Booking the retry', () => scheduler.registerRetry(task, attempts, at))) {
       log.line(`Next attempt: ${at.toString()}`);
       await background('Saving the date of the retry', () => save({ nextRetryAt: at.toISOString() }));
+      wake();
     }
   } else if (safetyRetry) await background('Removing the safety retry', () => scheduler.unregisterRetry(task, attempts));
   if (active && result.ok && !manual && isOver(latest)) {
@@ -409,7 +419,7 @@ async function main(argv) {
   const data = argv.indexOf('--data');
   const store = createStore(data === -1 ? __dirname : path.resolve(argv[data + 1]));
   const scheduler = createScheduler({ vbsPath: store.vbsPath });
-  return runTask(id, { store, scheduler, manual: argv.includes('--manual'), retry: argv.includes('--retry') });
+  return runTask(id, { store, scheduler, startAwake: () => startAwake(store), manual: argv.includes('--manual'), retry: argv.includes('--retry') });
 }
 
 if (require.main === module) {

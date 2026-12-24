@@ -762,7 +762,7 @@ test('odd numbers in a run are left out or rounded honestly', () => {
 
 test('saving an old task without a change sends what was stored', () => {
   const p = page();
-  const old = { effort: undefined, context: undefined, github: undefined, session: undefined };
+  const old = { effort: undefined, context: undefined, github: undefined, session: undefined, stayAwake: undefined };
   const cases = [
     task(old), task({ ...old, isolation: 'none' }), task({ tool: 'codex', effort: 'xhigh' }), task({ effort: 'retired' }), task({ model: 'not-listed' }),
     task({ isolation: 'none', github: false }), task({ session: { tool: 'claude', id: 'gone' } }), task({ days: [], runDate: '2020-01-01' }), task({ days: ['mon', 'fri'], repeat: true })
@@ -773,7 +773,7 @@ test('saving an old task without a change sends what was stored', () => {
     p.run(`setIsolation(item.isolation === 'none' ? 'worktree' : 'none'); setIsolation(item.isolation)`);
     assert.equal(p.run('isFormChanged()'), false);
     const form = JSON.parse(JSON.stringify(p.run('taskFromForm(item)')));
-    for (const [key, value] of Object.entries(form)) assert.deepEqual(value, item[key] ?? { effort: '', usageLimit: 0, permissions: item.tool === 'codex' ? 'sandbox' : 'bypass', context: false, github: false, session: null }[key] ?? null, key);
+    for (const [key, value] of Object.entries(form)) assert.deepEqual(value, item[key] ?? { effort: '', usageLimit: 0, permissions: item.tool === 'codex' ? 'sandbox' : 'bypass', context: false, github: false, session: null, stayAwake: false }[key] ?? null, key);
   }
   p.set({ item: task(old) }).run(`loadTask({ ...item, isolation: 'none' }); setIsolation('worktree')`);
   assert.equal(p.run('taskFromForm().github'), false);
@@ -1015,4 +1015,14 @@ test('saving says which version of the task the form shows', async () => {
 
 test('sending again is not offered when it can never work', () => {
   assert.equal(verify(page(), publish({ reason: 'protected-branch', message: 'm' })).action, undefined);
+});
+
+test('a new task keeps the computer awake; a saved one without the choice does not', () => {
+  const p = page();
+  p.run('clearForm()');
+  assert.equal(p.run("$('stayAwake').checked"), true);
+  p.set({ item: task() }).run('loadTask(item)');
+  assert.equal(p.run("$('stayAwake').checked"), false);
+  assert.equal(p.run('taskFromForm(item).stayAwake'), false);
+  assert.match(require('fs').readFileSync(require('path').join(__dirname, '../index.html'), 'utf8'), /plugged in.*lid open/);
 });

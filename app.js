@@ -11,6 +11,7 @@ const { createScheduler } = require('./scheduler');
 const { inspectRepo } = require('./git');
 const cli = require('./cli');
 const defaultFolders = require('./folders');
+const { startAwake } = require('./awake');
 const defaultGithub = require('./github');
 const defaultSessions = require('./sessions');
 
@@ -32,7 +33,7 @@ const LIGHT_RUN = ['startedAt', 'finishedAt', 'ok', 'interrupted', 'trigger', 'b
 
 const INPUT_TYPES = {
   string: ['name', 'projectDir', 'triggerTime', 'tool', 'model', 'effort', 'permissions', 'isolation', 'branch', 'prompt', 'runDate'],
-  boolean: ['repeat', 'enabled']
+  boolean: ['repeat', 'enabled', 'stayAwake']
 };
 
 // Converting them would save something the caller did not mean: "false" would become true.
@@ -75,6 +76,8 @@ function normalizeTaskInput(body, existing, now) {
     context: pick('context', !existing),
     session: session && { tool: session.tool, id: session.id },
     github: isolation === 'none' ? false : pick('github', !existing),
+    // Off unless it was chosen: it keeps the computer from sleeping.
+    stayAwake: pick('stayAwake', false),
     enabled: Boolean(pick('enabled', true)),
     lastDeployed: existing?.lastDeployed || null,
     // Counts the changes, so that a form that shows an older version cannot overwrite a newer one.
@@ -361,9 +364,11 @@ function needToken(token) {
 
 function createApp({
   store, scheduler, startRunner, ready, token = randomBytes(24).toString('hex'), now = () => new Date(),
-  tools = cli, github = defaultGithub, sessions = defaultSessions, folders = defaultFolders
+  tools = cli, github = defaultGithub, sessions = defaultSessions, folders = defaultFolders, startAwake = () => {}
 }) {
   const deps = { store, scheduler, now, tools, sessions };
+  // The task is saved whether or not the computer can be kept awake for it.
+  const wake = () => { try { startAwake(); } catch (e) { console.error(`Cannot keep the computer awake: ${e.message}`); } };
   const { env } = process;
   const app = express();
   app.use(onlyThisPage(token));
@@ -410,6 +415,7 @@ function createApp({
     const sse = beginSse(res);
     try {
       const task = await change(() => saveTask(deps, req.body || {}, find(req), sse.send));
+      wake();
       sse.send(`Task "${task.name}" saved.`, 'success');
       sse.end(task);
     } catch (e) {
@@ -503,6 +509,7 @@ function createApp({
         }
       }
       store.writeState(task.id, { ...resetState(store.readState(task.id, { held: true })), nextRetryAt });
+      wake();
       return { ok: true, nextRetryAt };
     });
   })));
@@ -650,7 +657,8 @@ async function main() {
   const alone = await acquireLock(path.join(store.dataDir, 'server'));
   let upgraded;
   const ready = new Promise(resolve => { upgraded = resolve; });
-  const app = createApp({ store, scheduler, startRunner: startRunnerProcess(store), ready });
+  const wake = () => startAwake(store);
+  const app = createApp({ store, scheduler, startRunner: startRunnerProcess(store), ready, startAwake: wake });
   // Upgrade only after getting the port, so two servers never do it at the same time.
   const listener = app.listen(port, '127.0.0.1', () => {
     if (!alone) {
@@ -661,7 +669,10 @@ async function main() {
     migrateLegacy({ store, scheduler })
       .then(() => upgradeTasks({ store, scheduler }))
       .catch(e => console.error(`Upgrade failed: ${e.message}`))
-      .finally(upgraded);
+      .finally(() => {
+        upgraded();
+        try { wake(); } catch (e) { console.error(`Cannot keep the computer awake: ${e.message}`); }
+      });
   });
   listener.on('error', e => {
     const busy = e.code === 'EADDRINUSE';

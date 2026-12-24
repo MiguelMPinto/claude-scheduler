@@ -34,6 +34,7 @@ Flow: Task Scheduler -> `wscript //B run-claude-<id>.vbs` (hidden, returns the e
 - **`folders.js`**: read-only folder lists for the picker. Folder names only.
 - **`scheduler.js`**: every Task Scheduler call.
 - **`runner.js`**: one run of one task.
+- **`awake.js`**: detached helper that keeps the computer awake before a start of a task with `stayAwake`.
 - **`app.js`**: HTTP API, migration from older versions.
 - **`index.html`**, **`page.css`**, **`page.js`**, **`picker.js`**: single-page UI, no build step. `tools/make-icon.js` writes `icon.ico`.
 
@@ -59,7 +60,8 @@ Flow: Task Scheduler -> `wscript //B run-claude-<id>.vbs` (hidden, returns the e
 - At the end of a run: save the result, then change the schedule, then publish. Ending at any point may leave one start too many, never a promised retry that Windows lacks. A problem with the log, the schedule or publishing never changes the result.
 - `existing` in a run holds the commits of its branch that were in the repository before it (`takeSnapshot`, `commitsFromBefore`). Publishing asks before it sends any that are not on GitHub. If they cannot be worked out, it asks.
 - Run git, gh and version checks through `runProgram`. It also ends what a hanging hook started, and never kills a program that has already ended.
-- Missing `github` or `context` in a task means off.
+- Missing `github`, `context` or `stayAwake` in a task means off.
+- Keeping the computer awake never changes power plans, and its failure never affects saving or running a task. `createApp` and `runTask` start nothing unless `startAwake` is passed, so tests cannot.
 - Never put the prompt, task name, local paths or log in a commit, branch or pull request.
 - Resume sessions only by forking.
 - One server per data folder (`main` holds a lock). Saving a task sends the `revision` that the form showed, and an older one is refused.

@@ -1202,6 +1202,7 @@ function taskFromForm(base) {
     days,
     runDate: days.length ? null : $('runDate').value,
     repeat: $('repeat').checked,
+    stayAwake: $('stayAwake').checked,
     isolation: $('isolation').value,
     branch: branches ? $('branch').value.trim() : '',
     context: $('context').checked,
@@ -1257,7 +1258,7 @@ async function closeEditor() {
   $('editorDialog').close();
 }
 
-const NEW_TASK = { name: '', projectDir: '', context: true, github: true };
+const NEW_TASK = { name: '', projectDir: '', context: true, github: true, stayAwake: true };
 
 function clearForm() {
   fillForm({ ...NEW_TASK, prompt: meta.defaultPrompt });
@@ -1284,6 +1285,7 @@ function fillForm(task) {
   // A task from an older version has none of these, and that means off.
   $('context').checked = task.context === true;
   $('github').checked = task.github === true;
+  $('stayAwake').checked = task.stayAwake === true;
   formSession = task.session || null;
   setTool(task.tool || 'claude', task.model, task.effort, task.permissions, task.usageLimit);
   setIsolation(task.isolation || 'worktree');

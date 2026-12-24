@@ -165,25 +165,23 @@ Para usar um executavel especifico, cria `settings.json` na pasta da aplicacao:
 
 As variaveis `CLAUDE_SCHEDULER_PORT` e `CLAUDE_SCHEDULER_DATA` mudam a porta e a pasta de dados. Cada pasta de dados so pode ter um servidor aberto.
 
-## Acordar o PC automaticamente
+## Manter o PC acordado
 
-As tarefas pedem ao Windows para acordar o PC a partir do sleep. Para isso funcionar, os temporizadores de reativacao tem de estar ativos. Enquanto uma tarefa corre, o runner pede ao Windows para nao suspender.
+Muitos portateis recentes usam Modern Standby (ve com `powercfg /a`, "S0") e uma tarefa agendada nao os acorda de forma fiavel: corre so quando o PC sair da suspensao. Por isso, o que funciona e nao o deixar adormecer.
 
-Se o PC estiver desligado a hora marcada, a tarefa corre depois de voltares a iniciar sessao, e o log regista o atraso.
+Com **Keep the computer awake** (ligado nas tarefas novas), um processo escondido pede ao Windows para nao suspender durante as 12 horas antes de cada inicio e ate 10 minutos depois. O ecra pode apagar. Termina quando nenhuma tarefa espera por ele e nao altera os planos de energia.
+
+So funciona:
+
+- ligado a corrente (com bateria o pedido e retirado);
+- com a tampa aberta;
+- sem escolher Suspender nem carregar no botao de energia.
+
+Depois de reiniciar o PC, abre a aplicacao uma vez para o processo voltar a arrancar. Enquanto uma tarefa corre, o runner tambem pede ao Windows para nao suspender.
+
+As tarefas continuam a pedir ao Windows para acordar o PC (precisa dos temporizadores de reativacao ativos, em **Opcoes de energia avancadas → Suspensao**), mas nao contes com isso. Se o PC estiver suspenso ou desligado a hora marcada, a tarefa corre depois, e o atraso fica registado.
 
 > Nao funciona com o PC completamente desligado. Para isso, a unica opcao e configurar o BIOS (ver em baixo).
-
-### Sleep → acordar automaticamente
-
-**Passo 1 — Ativar wake timers no Windows**
-
-1. Prime `Win + R`, escreve `powercfg.cpl` e prime Enter.
-2. Clica em **Alterar definicoes do esquema** no plano de energia ativo.
-3. Clica em **Alterar definicoes de energia avancadas**.
-4. Expande **Suspensao → Permitir temporizadores de reativacao**.
-5. Muda o valor para **Ativar**.
-   - Em portatil, faz isto tanto em **Com bateria** como em **Ligado a corrente**.
-6. Clica em OK.
 
 ### PC desligado → ligar automaticamente (BIOS)
 

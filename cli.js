@@ -211,16 +211,25 @@ async function endLeftover({ pid, from, to }) {
   return left ? describe(left) : null;
 }
 
-// Asks Windows to stay awake for as long as this process lives or until stop() is called.
-function keepAwake(onError) {
-  const script = [
+// "acOnly" withdraws the request while the computer runs on battery.
+function awakeScript({ pid, acOnly = false }) {
+  return [
     "$ProgressPreference='SilentlyContinue'",
     "$p = Add-Type -PassThru -Name Power -Namespace Win32 -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern uint SetThreadExecutionState(uint flags);'",
-    `while (Get-Process -Id ${process.pid} -ErrorAction SilentlyContinue) {`,
-    '  if ($p::SetThreadExecutionState([uint32]"0x80000001") -eq 0) { exit 1 }',
+    ...(acOnly ? ['Add-Type -AssemblyName System.Windows.Forms'] : []),
+    `while (Get-Process -Id ${pid} -ErrorAction SilentlyContinue) {`,
+    ...(acOnly ? [
+      `  $flags = if ([System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus -eq 'Offline') { "0x80000000" } else { "0x80000001" }`
+    ] : ['  $flags = "0x80000001"']),
+    '  if ($p::SetThreadExecutionState([uint32]$flags) -eq 0) { exit 1 }',
     '  Start-Sleep -Seconds 20',
     '}'
   ].join('\n');
+}
+
+// Asks Windows to stay awake for as long as this process lives or until stop() is called.
+function keepAwake(onError, { acOnly = false } = {}) {
+  const script = awakeScript({ pid: process.pid, acOnly });
   let stopped = false;
   const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { windowsHide: true, stdio: 'ignore' });
   child.on('error', e => onError(e.message));
@@ -228,4 +237,4 @@ function keepAwake(onError) {
   return () => { stopped = true; child.kill(); };
 }
 
-module.exports = { killTree, runProgram, findTool, probeTools, runCli, endLeftover, keepAwake };
+module.exports = { killTree, runProgram, findTool, probeTools, runCli, endLeftover, keepAwake, awakeScript };
