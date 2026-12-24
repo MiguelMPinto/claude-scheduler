@@ -96,8 +96,9 @@ test('an interrupted run says how it ended, only as far as it is known', () => {
     text(p.set({ item: task({ status: 'interrupted', lastError: 'The run was interrupted', lastRun: run(x) }) }).run('statusLine(item)')),
     p.set({ theRun: run(x) }).run('runResult(theRun)').text
   ];
-  for (const line of both({ exitCode: 1, lastSeen: '2026-12-22T05:07:00' })) assert.match(line, /interrupted.*: it ended with code 1\.|interrupted\. It ended with code 1\./i);
+  for (const line of both({ exitCode: 1, lastSeen: '2026-12-22T05:07:00' })) assert.match(line, /it ended with code 1, last seen .*05:07\./i);
   for (const line of both({ lastSeen: '2026-12-22T05:07:00' })) assert.match(line, /stopped without warning, last seen .*05:07/i);
+  assert.match(both({ exitCode: 1, lastSeen: '2026-12-22T05:07:00' })[1], /^Interrupted .*05:07: /, 'the end, not the start');
   for (const line of both({})) assert.doesNotMatch(line, /code|warning/);
 });
 
@@ -1024,5 +1025,5 @@ test('a new task keeps the computer awake; a saved one without the choice does n
   p.set({ item: task() }).run('loadTask(item)');
   assert.equal(p.run("$('stayAwake').checked"), false);
   assert.equal(p.run('taskFromForm(item).stayAwake'), false);
-  assert.match(require('fs').readFileSync(require('path').join(__dirname, '../index.html'), 'utf8'), /plugged in.*lid open/);
+  assert.match(require('fs').readFileSync(require('path').join(__dirname, '../index.html'), 'utf8'), /plugged in.*lid open.*already asleep/);
 });

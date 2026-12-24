@@ -349,8 +349,9 @@ function windowsState(task) {
 
 // Only what was recorded: why a process ended is not known.
 function howItEnded(run) {
-  if (typeof run?.exitCode === 'number') return `it ended with code ${run.exitCode}`;
-  return run?.lastSeen ? `it stopped without warning, last seen ${whenText(run.lastSeen)}` : '';
+  const seen = run?.lastSeen ? `, last seen ${whenText(run.lastSeen)}` : '';
+  if (typeof run?.exitCode === 'number') return `it ended with code ${run.exitCode}${seen}`;
+  return seen && `it stopped without warning${seen}`;
 }
 
 function statusLine(task) {
@@ -1023,7 +1024,7 @@ function runResult(run) {
   if (!run.finishedAt && !run.interrupted && run.ok !== false) return { tone: 'busy', icon: 'running', text: `Running since ${whenText(run.startedAt)}` };
   if (run.ok) return { tone: 'neutral', icon: 'check', text: `Finished ${whenText(run.finishedAt)}` };
   const reason = run.error || (run.interrupted && howItEnded(run));
-  return { tone: 'bad', icon: 'cross', text: `${run.interrupted ? 'Interrupted' : 'Failed'} ${whenText(run.finishedAt || run.startedAt)}${reason ? `: ${sentence(reason)}` : ''}` };
+  return { tone: 'bad', icon: 'cross', text: `${run.interrupted ? 'Interrupted' : 'Failed'} ${whenText(run.finishedAt || run.lastSeen || run.startedAt)}${reason ? `: ${sentence(reason)}` : ''}` };
 }
 
 function earlierRun(task, run) {
