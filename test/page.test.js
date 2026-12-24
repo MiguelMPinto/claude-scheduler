@@ -1053,3 +1053,9 @@ test('the page warns on battery and on a silent helper', async () => {
   assert.match(await line('waiting'), /12 hours before/);
   assert.equal(await line('none'), '');
 });
+
+test('an interrupted run that cannot continue says why', () => {
+  const p = page();
+  p.context.item = task({ status: 'interrupted', lastError: 'The run was interrupted', warning: 'The run cannot continue yet.' });
+  assert.match(text(p.run('statusLine(item)')), /interrupted\. The run cannot continue yet\./);
+});

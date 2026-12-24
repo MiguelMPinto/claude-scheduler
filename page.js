@@ -367,7 +367,7 @@ function statusLine(task) {
     running: { tone: 'busy', icon: 'running', text: `Running since ${whenText(task.startedAt)}` },
     succeeded: { tone: 'neutral', icon: 'check', text: `${subject} ${whenText(task.finishedAt)}${notes && `, ${notes}`}` },
     failed: { tone: 'bad', icon: 'cross', text: `Failed ${whenText(task.finishedAt)}: ${error}${retry}` },
-    interrupted: { tone: 'bad', icon: 'cross', text: `${error}${retry}` }
+    interrupted: { tone: 'bad', icon: 'cross', text: `${error}${task.warning ? ` ${sentence(task.warning)}` : ''}${retry}` }
   };
   const waits = [task.warning, task.nextRetryAt && `Starts ${whenText(task.nextRetryAt)}`].filter(Boolean).join(' ');
   return statement(lines[task.status] || { tone: 'none', icon: 'planned', text: waits || 'Not run yet' });

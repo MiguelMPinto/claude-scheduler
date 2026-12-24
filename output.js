@@ -56,6 +56,7 @@ function createOutput(tool, write) {
 
   return {
     usage: () => summary.usage || null,
+    usedTool: () => Boolean(summary.usedTool),
     // Where the limits stood when the run began.
     firstUsage: () => summary.firstUsage || null,
     push(chunk, stream) {
@@ -66,7 +67,7 @@ function createOutput(tool, write) {
     },
     end() {
       if (line || tooLong) endLine();
-      const { finished, usage, firstUsage, ...result } = summary;
+      const { finished, usage, firstUsage, usedTool, ...result } = summary;
       // Exit code 0 alone does not prove that the work is done.
       if (sawEvents && !finished) result.error ||= 'The CLI stopped before it finished.';
       const text = event ? result.text : plain.replace(/^[\udc00-\udfff]/, '').trim();

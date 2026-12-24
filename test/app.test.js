@@ -1159,3 +1159,12 @@ test('the watch of a task is not a booking to show, nor a leftover', async t => 
   const { entries } = (await s.request('GET', '/api/schedule?refresh=1')).json;
   assert.deepEqual(entries.map(entry => [entry.name, entry.taskId]), [[task.taskSchedulerName, task.id], ['Claude-Auto-gone-retry-watch', null]]);
 });
+
+test('the time of a running watch is not a next start', async t => {
+  const s = await server(t);
+  const { task } = await s.request('POST', '/api/tasks', s.input());
+  const name = `${task.taskSchedulerName}-retry-watch`;
+  s.scheduler.list = async () => [{ name, state: 'Running', nextRun: '2099-01-01T05:10:00', lastRun: null, lastResult: null }];
+  const { entries } = (await s.request('GET', '/api/schedule?refresh=1')).json;
+  assert.deepEqual(entries.map(entry => [entry.taskId, entry.state, entry.nextRun]), [[task.id, 'Running', null]]);
+});

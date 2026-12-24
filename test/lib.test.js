@@ -356,3 +356,10 @@ test('psSingleQuoted: PowerShell also ends a string at a curly quote', () => {
   assert.equal(lib.psSingleQuoted("a'b"), "'a''b'");
   for (const quote of ['\u2018', '\u2019', '\u201a', '\u201b']) assert.equal(lib.psSingleQuoted(`a${quote}b`), `'a${quote}${quote}b'`);
 });
+
+test('a limit message of the CLI beats the error about stopping early, words inside a line do not', () => {
+  const error = 'The CLI stopped before it finished.';
+  const kind = output => lib.classifyResult({ tool: 'claude', code: 1, output, error }).kind;
+  assert.equal(kind("You've hit your session limit · resets 5pm\n"), 'quota');
+  assert.equal(kind('Added a page about what happens when you hit your usage limit reached screen\n'), 'error');
+});

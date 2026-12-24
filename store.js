@@ -119,6 +119,8 @@ function createStore(dataDir) {
   // Signs of life, and what the VBS saw: all that is known about a run whose process just ended.
   const aliveFile = id => at('state', `${id}.alive`);
   const exitFile = id => at('state', `${id}.exit`);
+  // Why a watch could not continue the run yet.
+  const blockedFile = id => at('state', `${id}.blocked`);
 
   // A record that is missing, damaged or about an older run says nothing.
   function lastSigns(id, { startedAt, launch }) {
@@ -160,6 +162,10 @@ function createStore(dataDir) {
       state.status = 'interrupted';
       state.lastError = 'The run was interrupted before it finished';
       state.lastErrorKind = 'interrupted';
+      try {
+        const blocked = readJson(blockedFile(id), null);
+        if (blocked?.startedAt === startedAt) state.warning = blocked.reason;
+      } catch { /* unknown */ }
     }
     return state;
   }
@@ -181,10 +187,11 @@ function createStore(dataDir) {
     taskKey,
     readState,
     writeState,
+    writeBlocked: (id, startedAt, reason) => writeJson(blockedFile(id), { startedAt, reason }),
     writeAlive: (id, startedAt, seen = new Date()) => writeJson(aliveFile(id), { startedAt, seen: seen.toISOString() }),
     writeAwake: value => writeJson(at('awake.json'), value),
     readAwake: () => readJson(at('awake.json'), {}),
-    deleteState: id => [stateFile(id), aliveFile(id), exitFile(id)].forEach(file => fs.rmSync(file, { force: true }))
+    deleteState: id => [stateFile(id), aliveFile(id), exitFile(id), blockedFile(id)].forEach(file => fs.rmSync(file, { force: true }))
   };
 }
 

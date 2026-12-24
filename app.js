@@ -583,8 +583,11 @@ function createApp({
       ttl: () => SCHEDULE_TTL,
       refresh: req.query.refresh === '1'
     });
-    // The watch of a task is not a start of it, so it is shown only while Windows runs a run through it.
-    const shown = withTask(entries).filter(({ name, taskId, state }) => !(taskId && name.endsWith('-retry-watch') && state !== 'Running'));
+    // The watch of a task is not a start of it: it is shown only while Windows runs a run through it, without
+    // the time of its next look.
+    const isWatch = ({ name, taskId }) => Boolean(taskId) && name.endsWith('-retry-watch');
+    const shown = withTask(entries).filter(entry => !isWatch(entry) || entry.state === 'Running')
+      .map(entry => (isWatch(entry) ? { ...entry, nextRun: null } : entry));
     return { entries: shown, readAt };
   }));
   app.delete('/api/orphans/:name', json(req => change(async () => {

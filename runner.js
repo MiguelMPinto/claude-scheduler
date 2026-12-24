@@ -149,11 +149,12 @@ async function runTask(id, options) {
 const isOver = task => !task.repeat && task.days.length > 0;
 
 // What a watch finds when no process holds the task: the run it looks after ended without saying so, and
-// another attempt may start. "wait" when something of that run may still be working.
+// another attempt may start. "wait", with the process, when something of that run may still be working.
 async function watched(task, previous) {
   const open = previous.status === 'interrupted' && previous.trigger !== 'manual' && isPending({ ...task, done: previous.done });
   if (!open || retryDelayMinutes(previous.attempts) === null) return 'over';
-  return previous.agent && await endLeftover(previous.agent) ? 'wait' : 'continue';
+  const unclear = previous.agent && await endLeftover(previous.agent);
+  return unclear ? { wait: unclear } : 'continue';
 }
 
 async function runLocked(id, options, launchedAt, atEnd) {
@@ -174,6 +175,7 @@ async function runLocked(id, options, launchedAt, atEnd) {
   if (watch) {
     const found = await watched(task, previous);
     if (found === 'over') await scheduler.unregisterWatch(task).catch(() => { /* the next look tries again */ });
+    if (found.wait) store.writeBlocked(id, previous.startedAt, `The run cannot continue yet: an earlier run may still be working (process ${found.wait}); end that process or restart the computer.`);
     if (found !== 'continue') return 0;
   }
   if (!manual) {
@@ -363,7 +365,7 @@ async function runLocked(id, options, launchedAt, atEnd) {
     const result = asked ? { ok: true, kind: null, code: 0 }
       : { ...classifyResult({ tool: task.tool, code: run.code, output: tail, error, timedOut: run.timedOut, answered }), code: run.code };
     if (task.usageLimit) {
-      const checked = await usageOutcome(task, { output, run, result, repo, branch, said: error || tail });
+      const checked = await usageOutcome(task, { output, run, result, repo, branch, details, said: error || tail });
       if (checked) return checked;
     }
     if (!result.ok) {
@@ -374,20 +376,21 @@ async function runLocked(id, options, launchedAt, atEnd) {
 
   // What the usage limit makes of a run: it did not run when it started at the limit, or met the limit of the
   // CLI without changing anything. One that did work and then met it is finished, with a warning.
-  const usageOutcome = async (task, { output, run, result, repo, branch, said }) => {
+  const usageOutcome = async (task, { output, run, result, repo, branch, details, said }) => {
     const first = output.firstUsage();
     const over = first && [['weekly', first.weekly], ['5-hour', first.fiveHour]].find(([, percent]) => percent >= task.usageLimit);
     const quota = result.kind === 'quota';
     if (!first && result.ok) outcome.warning = [outcome.warning, NO_READINGS].filter(Boolean).join(' ');
     const notRun = (window, message) => {
-      // Without the text about stopping: nothing was started.
+      // Without the text about stopping. The branch may still hold work, of this attempt or an earlier one.
+      message += details.commits > 0 ? ' The branch holds work already done.' : '';
       outcome.warning = message;
       return { ok: false, notRun: WINDOW_HOURS[window], kind: null, retry: false, code: 0, message };
     };
     if (over && (run.stopped || quota)) return notRun(over[0], `Did not run: the ${over[0]} limit was already at ${over[1]}%.`);
     if (!quota) return null;
-    // Outside git nothing shows what was done, so a run that reported a reading counts as work.
-    const worked = !repo ? Boolean(first) : outcome.incomplete
+    // Outside git there is no diff: only a tool that was used shows work. Running again beats a task done without it.
+    const worked = !repo ? output.usedTool() : outcome.incomplete
       || (!outcome.noChanges && await git(repo.top, ['rev-parse', `refs/heads/${branch}`]).catch(() => null) !== tipBefore);
     if (!worked) {
       const last = output.usage();

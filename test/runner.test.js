@@ -1365,3 +1365,51 @@ test('no usage readings warns', async t => {
   assert.deepEqual([state.status, state.done], ['succeeded', true]);
   assert.match(state.warning, /No usage readings/);
 });
+
+test('without git, the limit of the CLI after no work did not run', async t => {
+  const s = sandbox(t, { cli: { output: `${usageLine(0.7, 0.2)}\n${limitResult}`, code: 1 } });
+  s.store.writeTasks([s.task({ ...once, usageLimit: 80, isolation: 'none' })]);
+  await runTask('task-0001', s.options);
+  const state = s.store.readState('task-0001');
+  assert.deepEqual([state.status, state.done, hoursFromNow(state.nextRetryAt)], ['pending', false, 5]);
+});
+
+test('without git, a run that used a tool and then met the limit is done', async t => {
+  const used = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash' }] } });
+  const s = sandbox(t, { cli: { output: `${usageLine(0.7, 0.2)}\n${used}\n${limitResult}`, code: 1 } });
+  s.store.writeTasks([s.task({ ...once, usageLimit: 80, isolation: 'none' })]);
+  await runTask('task-0001', s.options);
+  const state = s.store.readState('task-0001');
+  assert.deepEqual([state.status, state.done, state.nextRetryAt], ['succeeded', true, null]);
+});
+
+test('a limit message in plain text after events is the usage limit', async t => {
+  const s = sandbox(t, { cli: { write: 'new.txt', output: `${usageLine(0.7, 0.2)}\nYou've hit your session limit · resets 5pm`, silent: true, code: 1 } });
+  s.store.writeTasks([s.task({ ...once, usageLimit: 80 })]);
+  await runTask('task-0001', s.options);
+  const state = s.store.readState('task-0001');
+  assert.deepEqual([state.status, state.done, state.nextRetryAt], ['succeeded', true, null]);
+  assert.match(state.warning, /reached the usage limit/);
+});
+
+test('a watch that cannot continue records why, for the page', async t => {
+  const s = sandbox(t);
+  s.store.writeTasks([s.task()]);
+  const other = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { windowsHide: true });
+  t.after(() => other.kill());
+  s.store.writeState('task-0001', interrupted({ agent: { pid: other.pid } }));
+  await runTask('task-0001', { ...watched(s), watch: true });
+  const state = s.store.readState('task-0001');
+  assert.match(state.warning, new RegExp(`cannot continue yet.*process ${other.pid}\\b`));
+  assert.equal(state.history.at(-1).warning, undefined);
+});
+
+test('did not run says that the branch holds work of an earlier attempt', async t => {
+  const s = sandbox(t, { cli: { output: `${usageLine(0.93, 0.2)}\n${limitResult}`, code: 1 } });
+  s.store.writeTasks([s.task({ ...once, usageLimit: 90 })]);
+  const base = s.git('rev-parse', 'HEAD');
+  s.git('branch', 'auto/earlier', s.git('commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'earlier work'));
+  s.store.writeState('task-0001', { status: 'failed', done: false, attempts: 1, branch: 'auto/earlier', base, baseBranch: 'main' });
+  await runTask('task-0001', { ...s.options, retry: true });
+  assert.equal(s.store.readState('task-0001').warning, 'Did not run: the 5-hour limit was already at 93%. The branch holds work already done.');
+});

@@ -92,6 +92,7 @@ const TOOLS = {
         summary.usage = { fiveHour: percent(hours), weekly: percent(week) };
       }
       if (line.type === 'assistant') {
+        summary.usedTool ||= line.message.content.some(block => block.type === 'tool_use');
         return line.message.content.map(block => {
           if (block.type === 'text') return `${block.text}\n`;
           return block.type === 'tool_use' ? `> ${block.name}\n` : '';
@@ -500,7 +501,8 @@ function classifyResult({ tool, code, output = '', error = null, timedOut = fals
   const tail = error || text.slice(-2000);
   const { auth, quota } = TOOLS[tool]?.failures || {};
   if (AUTH_FAILURE.test(tail) || auth?.test(tail)) return fail('auth', false);
-  if (QUOTA_FAILURE.test(tail) || quota?.test(tail)) return fail('quota');
+  // The exact message in plain text counts even when the events say only that the CLI stopped early.
+  if (QUOTA_FAILURE.test(tail) || quota?.test(tail) || QUOTA_MESSAGE.test(text.slice(-2000))) return fail('quota');
   return fail(NETWORK_FAILURE.test(tail) ? 'network' : 'error');
 }
 
