@@ -290,7 +290,7 @@ test('a task disabled while it waits for the project does not run', async t => {
 test('waits plus the longest run fit the limit of the scheduler', () => {
   for (const [task, run] of [[{}, RUN_TIMEOUT_MS], [{ usageLimit: 90 }, LONG_RUN_TIMEOUT_MS]]) {
     assert.ok(waitBudgetMs(task) > 0 && waitBudgetMs(task) <= 4 * 3600000);
-    assert.ok(waitBudgetMs(task) + run + 20 * 60000 <= SCHEDULER_LIMIT_HOURS * 3600000);
+    assert.ok(waitBudgetMs(task) + run + 35 * 60000 <= SCHEDULER_LIMIT_HOURS * 3600000);
   }
 });
 
@@ -955,12 +955,12 @@ test('a worktree that was only half created is completed before the agent starts
 // What a git command leaves when it is ended halfway.
 const lockIndex = s => {
   const file = path.join(s.root, 'lock.js');
-  fs.writeFileSync(file, "const fs = require('fs'); fs.writeFileSync(require('child_process').execSync('git rev-parse --absolute-git-dir').toString().trim() + '/index.lock', '');");
+  fs.writeFileSync(file, "const fs = require('fs'); fs.writeFileSync(require('child_process').execSync('git rev-parse --absolute-git-dir').toString().trim() + '/index.lock', ''); fs.writeFileSync(require('child_process').execSync('git rev-parse --absolute-git-dir').toString().trim() + '/HEAD.lock', '');");
   return `"${process.execPath}" "${file}"`;
 };
 
-test('a stopped run commits despite an index.lock left in its worktree', async t => {
-  const s = sandbox(t);
+for (const repoName of ['repo', 'projeção']) test(`a stopped run commits despite the locks left in its worktree (${repoName})`, async t => {
+  const s = sandbox(t, { repoName });
   s.setCli({ write: 'new.txt', script: lockIndex(s), sleep: 120000 });
   s.store.writeTasks([s.task()]);
   await runTask('task-0001', { ...s.options, timeoutMs: 8000, tickMs: 100 });
@@ -976,6 +976,16 @@ test('a run that ended by itself keeps index.lock', async t => {
   s.store.writeTasks([s.task()]);
   await runTask('task-0001', s.options);
   assert.match(s.store.readState('task-0001').warning, /Worktree kept[\s\S]*index\.lock/);
+});
+
+test('a worktree in a folder with accents is removed after the run', async t => {
+  const s = sandbox(t, { cli: { write: 'new.txt' } });
+  const settings = path.join(s.store.dataDir, 'settings.json');
+  const worktreesDir = path.join(s.root, 'cópias');
+  fs.writeFileSync(settings, JSON.stringify({ ...JSON.parse(fs.readFileSync(settings, 'utf8')), worktreesDir }));
+  s.store.writeTasks([s.task()]);
+  assert.equal(await runTask('task-0001', s.options), 0);
+  assert.deepEqual(fs.readdirSync(worktreesDir), []);
 });
 
 test('an unclear mix of missing and changed files stops the run before the agent', async t => {

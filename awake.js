@@ -6,7 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 const { createHash } = require('crypto');
-const { createStore, acquireLock, isLocked } = require('./store');
+const { createStore, acquireLock, isLocked, removeFile } = require('./store');
 const { renderAwakeVbs, encodeVbs } = require('./lib');
 const { awaitedStarts, mustHold } = require('./schedule');
 const { keepAwake } = require('./cli');
@@ -37,7 +37,7 @@ function syncStartup(store, startupDir) {
   if (!startupDir) return;
   try {
     const file = startupFile(store, startupDir);
-    if (!needed(store)) return fs.rmSync(file, { force: true });
+    if (!needed(store)) return removeFile(file);
     const content = encodeVbs(renderAwakeVbs({ nodePath: process.execPath, scriptPath: __filename, dataDir: store.dataDir, startupDir }));
     let old = null;
     try { old = fs.readFileSync(file); } catch { /* not there yet */ }

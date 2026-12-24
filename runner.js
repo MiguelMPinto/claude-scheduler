@@ -4,7 +4,7 @@ const path = require('path');
 const os = require('os');
 const { TOOLS, buildToolArgs, buildInput, agentEnv, projectDirError, branchError, validateTaskInput, classifyResult, retryDelayMinutes, cut, SCHEDULER_LIMIT_HOURS } = require('./lib');
 const { isPending, lastOccurrence } = require('./schedule');
-const { createStore, acquireLock } = require('./store');
+const { createStore, acquireLock, removeFile } = require('./store');
 const { createScheduler } = require('./scheduler');
 const {
   git, checkoutOf, inspectRepo, prepareWorktree, commitAll, removeWorktree, dropEmptyBranch, branchStats, branchExists,
@@ -22,7 +22,7 @@ const RUN_TIMEOUT_MS = 60 * MINUTE;
 const LONG_RUN_TIMEOUT_MS = 290 * MINUTE; // a run with a usage limit: less than the 5-hour window it works in
 const LOCK_WAIT_MS = 4 * 60 * MINUTE;
 const SAVE_LIMIT_MS = 2 * MINUTE;
-const PUBLISH_MARGIN_MS = 20 * MINUTE; // to commit, save and publish after the agent
+const PUBLISH_MARGIN_MS = 35 * MINUTE; // to commit, save and publish after the agent
 const BUSY_DELAY_MINUTES = 15;
 const BUSY = 'Another task kept this project busy for too long';
 const SUMMARY_LENGTH = 600;
@@ -311,7 +311,7 @@ async function runLocked(id, options, launchedAt, atEnd) {
     if (context.warning) log.line(context.warning);
     const output = createOutput(task.tool, log.raw);
     const usageFile = path.join(os.tmpdir(), `claude-scheduler-usage-${task.id}.json`);
-    if (task.usageLimit) atEnd(() => fs.rmSync(usageFile, { force: true }));
+    if (task.usageLimit) atEnd(() => removeFile(usageFile));
     let limit = null;
     // The agent reads the file; this is what stops it if it goes on.
     const watchUsage = () => {

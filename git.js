@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const { withoutRepository } = require('./lib');
 const { runProgram } = require('./cli');
+const { removeFile } = require('./store');
 
 const GIT_LIMIT_MS = 5 * 60000;
 const TOO_SLOW = 'git took too long and was stopped. A hook may be hanging.';
@@ -58,7 +59,7 @@ const READY = 'claude-scheduler-ready';
 async function completeWorktree(top, dir) {
   const gitDir = await git(dir, ['rev-parse', '--absolute-git-dir']);
   // Whoever held this lock is gone: only one run at a time uses this folder.
-  fs.rmSync(path.join(gitDir, 'index.lock'), { force: true });
+  removeFile(path.join(gitDir, 'index.lock'));
   if (fs.existsSync(path.join(gitDir, READY))) return;
   const missing = () => git(dir, ['diff', '--name-only', '--diff-filter=D', '--ignore-submodules=all', 'HEAD']);
   if (await missing()) {
@@ -72,8 +73,8 @@ async function completeWorktree(top, dir) {
 }
 
 const gitDirOf = dir => git(dir, ['rev-parse', '--absolute-git-dir']);
-// A git command that is ended halfway leaves this, and nothing can be committed while it is there.
-const unlockIndex = gitDir => fs.rmSync(path.join(gitDir, 'index.lock'), { force: true });
+// A git command that is ended halfway leaves these, and nothing can be committed while they are there.
+const unlockIndex = gitDir => ['index.lock', 'HEAD.lock'].forEach(name => removeFile(path.join(gitDir, name)));
 
 // Starts a new branch at "from", if that branch exists, or at the current commit. "base" is the commit
 // a new branch started at, or null when the branch already existed. "tip" is the commit of the branch now.
@@ -225,10 +226,10 @@ async function removeWorktree(top, dir, base = null) {
   if (inner) throw new Error(`${inner} is a separate git repository, so its files are not in the branch`);
   // Unregister first: if deleting stops halfway, no later run can mistake the rest for its worktree.
   try {
-    fs.rmSync(path.join(dir, '.git'));
+    fs.unlinkSync(path.join(dir, '.git'));
     await git(top, ['worktree', 'prune']);
     unlinkLinks(dir);
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   } catch (e) { throw Object.assign(e, { leftover: true }); }
 }
 

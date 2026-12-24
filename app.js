@@ -6,7 +6,7 @@ const { spawn } = require('child_process');
 const { randomBytes, randomUUID } = require('crypto');
 const lib = require('./lib');
 const { dateKey, isPending } = require('./schedule');
-const { createStore, acquireLock } = require('./store');
+const { createStore, acquireLock, removeFile } = require('./store');
 const { createScheduler } = require('./scheduler');
 const { inspectRepo } = require('./git');
 const cli = require('./cli');
@@ -227,7 +227,7 @@ async function applyTask(deps, task, existing, { newWork, bookOnly, send }) {
     } catch { /* then it could not be changed either */ }
     if (!existing) {
       await scheduler.unregister(task).catch(() => {});
-      fs.rmSync(store.vbsPath(task.id), { force: true });
+      removeFile(store.vbsPath(task.id));
     } else if (!keepAsIs) {
       await syncSchedule(deps, existing, state.done, now).catch(() => {});
       await restoreRetry(deps, existing, state, now).catch(() => {});
@@ -475,7 +475,7 @@ function createApp({
     return withTaskLock(store, task.id, async () => {
       await scheduler.unregister(task);
       store.writeTasks(store.readTasks().filter(item => item.id !== task.id));
-      fs.rmSync(store.vbsPath(task.id), { force: true });
+      removeFile(store.vbsPath(task.id));
       store.deleteState(task.id);
       wake();
       return { ok: true };

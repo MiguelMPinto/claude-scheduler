@@ -4,8 +4,23 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
-const { acquireLock } = require('../store');
+const { acquireLock, createStore } = require('../store');
 const { sandbox } = require('./helpers/sandbox');
+
+// Node 24.13 deletes nothing, without an error, when fs.rmSync gets a path with accents.
+test('files are deleted in folders with accents, so nothing uses fs.rmSync', t => {
+  const dir = path.join(sandbox(t).root, 'configuração');
+  fs.mkdirSync(dir);
+  const store = createStore(dir);
+  store.writeState('x', { status: 'failed' });
+  store.deleteState('x');
+  store.deleteState('x');
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'state')), []);
+  const app = path.join(__dirname, '..');
+  for (const name of fs.readdirSync(app).filter(name => name.endsWith('.js'))) {
+    assert.doesNotMatch(fs.readFileSync(path.join(app, name), 'utf8'), /fs\.rmSync\(/, name);
+  }
+});
 
 test('tasks and state round-trip and leave no temporary files', t => {
   const { store, dataDir } = sandbox(t);

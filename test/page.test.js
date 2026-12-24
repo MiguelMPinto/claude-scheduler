@@ -1048,7 +1048,9 @@ test('the page warns on battery and on a silent helper', async () => {
     return p.$('awakeState').hidden ? '' : p.$('awakeState').textContent;
   };
   assert.match(await line('battery'), /battery.*not being kept awake/i);
-  assert.match(await line('off'), /not running/);
+  assert.match(await line('off'), /battery/, 'a helper that is just starting is not called missing');
+  await p.run('loadAwake(true)');
+  assert.match(p.$('awakeState').textContent, /not running/);
   assert.match(await line('holding'), /^Keeping the computer awake\.$/);
   assert.match(await line('waiting'), /12 hours before/);
   assert.equal(await line('none'), '');

@@ -13,6 +13,11 @@ function pause(ms) {
 }
 
 // Write to a temporary file and rename, so a crash never leaves half a file.
+// fs.rmSync does nothing, and says nothing, for a path with accents in some versions of Node.
+function removeFile(file) {
+  try { fs.unlinkSync(file); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+}
+
 function writeJson(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
@@ -25,7 +30,7 @@ function writeJson(file, value) {
     try { return fs.renameSync(tmp, file); } catch (e) {
       // Windows refuses the rename while another process is reading the target.
       if (attempt >= 20 || !IN_USE.includes(e.code)) {
-        fs.rmSync(tmp, { force: true });
+        removeFile(tmp);
         throw e;
       }
       pause(25);
@@ -191,8 +196,8 @@ function createStore(dataDir) {
     writeAlive: (id, startedAt, seen = new Date()) => writeJson(aliveFile(id), { startedAt, seen: seen.toISOString() }),
     writeAwake: value => writeJson(at('awake.json'), value),
     readAwake: () => readJson(at('awake.json'), {}),
-    deleteState: id => [stateFile(id), aliveFile(id), exitFile(id), blockedFile(id)].forEach(file => fs.rmSync(file, { force: true }))
+    deleteState: id => [stateFile(id), aliveFile(id), exitFile(id), blockedFile(id)].forEach(removeFile)
   };
 }
 
-module.exports = { createStore, acquireLock, isLocked, defaultWorktreesDir };
+module.exports = { createStore, acquireLock, isLocked, defaultWorktreesDir, removeFile };

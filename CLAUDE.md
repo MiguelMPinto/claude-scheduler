@@ -71,6 +71,7 @@ Flow: Task Scheduler -> `wscript //B run-claude-<id>.vbs` (hidden, returns the e
 - Resume sessions only by forking.
 - One server per data folder (`main` holds a lock). Saving a task sends the `revision` that the form showed, and an older one is refused.
 - When a task is saved: book it in Windows, store it, reset its state, then remove its old retries.
+- Never use `fs.rmSync`: for a path with accents, some versions of Node delete nothing and report nothing. Use `removeFile`, or `fs.promises.rm` for a folder.
 - Local data (`tasks.json`, `state/`, `logs/`, `*.vbs`, `settings.json`) is git-ignored. The repository is public.
 
 ## Testing

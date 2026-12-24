@@ -1627,9 +1627,11 @@ const AWAKE_STATES = {
   off: 'The helper that keeps the computer awake is not running.'
 };
 
-async function loadAwake() {
+// The helper needs a moment to start, so it is called missing only after a second look.
+async function loadAwake(sure = false) {
   let state;
   try { ({ state } = await api('GET', '/api/awake')); } catch { /* say nothing rather than something old */ }
+  if (state === 'off' && !sure) return void setTimeout(() => loadAwake(true), 5000);
   $('awakeState').hidden = !AWAKE_STATES[state];
   $('awakeState').textContent = AWAKE_STATES[state] || '';
 }
