@@ -347,8 +347,16 @@ function windowsState(task) {
   return { state: 'booked', text: at ? `Booked in Windows for ${whenText(at)}` : 'Booked in Windows', entry: main || entries[0] };
 }
 
+// Only what was recorded: why a process ended is not known.
+function howItEnded(run) {
+  if (typeof run?.exitCode === 'number') return `it ended with code ${run.exitCode}`;
+  return run?.lastSeen ? `it stopped without warning, last seen ${whenText(run.lastSeen)}` : '';
+}
+
 function statusLine(task) {
-  const error = sentence(task.lastError || (task.status === 'interrupted' ? 'The run was interrupted' : 'no reason was recorded'));
+  let error = sentence(task.lastError || (task.status === 'interrupted' ? 'The run was interrupted' : 'no reason was recorded'));
+  const ended = task.status === 'interrupted' && task.lastRun?.interrupted ? howItEnded(task.lastRun) : '';
+  if (ended) error += ` ${sentence(ended[0].toUpperCase() + ended.slice(1))}`;
   const retry = task.nextRetryAt ? ` Next attempt: ${whenText(task.nextRetryAt)}.` : '';
   const subject = task.lastRun?.trigger === 'manual' ? 'Test run finished' : 'Finished';
   const changes = task.lastRun && typeof task.lastRun.files === 'number' && !task.noChanges ? `${count(task.lastRun.files, 'file')} changed` : '';
@@ -1014,7 +1022,8 @@ function runSections(task) {
 function runResult(run) {
   if (!run.finishedAt && !run.interrupted && run.ok !== false) return { tone: 'busy', icon: 'running', text: `Running since ${whenText(run.startedAt)}` };
   if (run.ok) return { tone: 'neutral', icon: 'check', text: `Finished ${whenText(run.finishedAt)}` };
-  return { tone: 'bad', icon: 'cross', text: `${run.interrupted ? 'Interrupted' : 'Failed'} ${whenText(run.finishedAt || run.startedAt)}${run.error ? `: ${sentence(run.error)}` : ''}` };
+  const reason = run.error || (run.interrupted && howItEnded(run));
+  return { tone: 'bad', icon: 'cross', text: `${run.interrupted ? 'Interrupted' : 'Failed'} ${whenText(run.finishedAt || run.startedAt)}${reason ? `: ${sentence(reason)}` : ''}` };
 }
 
 function earlierRun(task, run) {

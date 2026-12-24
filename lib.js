@@ -1,5 +1,6 @@
 'use strict';
 const fs = require('fs');
+const path = require('path');
 
 const TASK_PREFIX = 'Claude-Auto-';
 const LEGACY_TASK_NAME = 'Claude Auto Plan Execute';
@@ -342,23 +343,31 @@ function branchError(branch) {
 
 const vbsString = value => `"${String(value).replace(/"/g, '""')}"`;
 
-// Runs hidden and hands the runner's exit code back to Task Scheduler.
+// Runs hidden and hands the runner's exit code back to Task Scheduler. It outlives a runner that is
+// ended from outside, so it also writes that code down, with the start it belongs to.
 function renderRunClaudeVbs({ nodePath, runnerPath, taskId, dataDir }) {
   // shell.Run expands %NAME%, so paths travel in variables: their own percent signs stay as they are.
   return [
     'Option Explicit',
-    'Dim shell, env, command, rc',
+    'Dim shell, env, command, rc, launch, record',
     'Set shell = CreateObject("WScript.Shell")',
     'Set env = shell.Environment("PROCESS")',
     `env("CLAUDE_SCHEDULER_NODE") = ${vbsString(nodePath)}`,
     `env("CLAUDE_SCHEDULER_RUNNER") = ${vbsString(runnerPath)}`,
     `env("CLAUDE_SCHEDULER_RUN_DATA") = ${vbsString(dataDir)}`,
     `command = ${vbsString(`"%CLAUDE_SCHEDULER_NODE%" "%CLAUDE_SCHEDULER_RUNNER%" "${taskId}" --data "%CLAUDE_SCHEDULER_RUN_DATA%"`)}`,
+    'Randomize',
+    'launch = CStr(CDbl(Now)) & "-" & CStr(Int(Rnd * 1000000000))',
+    'env("CLAUDE_SCHEDULER_LAUNCH") = launch',
     'If WScript.Arguments.Count > 0 Then command = command & " --retry"',
     'rc = 1',
     'On Error Resume Next',
     'rc = shell.Run(command, 0, True)',
     'If Err.Number <> 0 Then rc = 1',
+    `Set record = CreateObject("Scripting.FileSystemObject").CreateTextFile(${vbsString(path.join(dataDir, 'state', `${taskId}.exit`))}, True)`,
+    'record.WriteLine launch',
+    'record.WriteLine rc',
+    'record.Close',
     'WScript.Quit rc'
   ].join('\r\n');
 }

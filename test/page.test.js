@@ -89,6 +89,18 @@ test('the error and the next attempt are separate sentences', () => {
   assert.match(status({ status: 'interrupted', lastError: 'The run was interrupted', nextRetryAt }), /interrupted\. Next attempt: /);
 });
 
+test('an interrupted run says how it ended, only as far as it is known', () => {
+  const p = page();
+  const run = x => aRun({ ok: false, interrupted: true, finishedAt: null, ...x });
+  const both = x => [
+    text(p.set({ item: task({ status: 'interrupted', lastError: 'The run was interrupted', lastRun: run(x) }) }).run('statusLine(item)')),
+    p.set({ theRun: run(x) }).run('runResult(theRun)').text
+  ];
+  for (const line of both({ exitCode: 1, lastSeen: '2026-12-22T05:07:00' })) assert.match(line, /interrupted.*: it ended with code 1\.|interrupted\. It ended with code 1\./i);
+  for (const line of both({ lastSeen: '2026-12-22T05:07:00' })) assert.match(line, /stopped without warning, last seen .*05:07/i);
+  for (const line of both({})) assert.doesNotMatch(line, /code|warning/);
+});
+
 test('a run without changes says so, and is not called unverified', () => {
   const p = page().set({ item: task({ status: 'succeeded', done: true, noChanges: true, lastBranch: '' }) });
   assert.match(text(p.run('statusLine(item)')), /nothing changed/);

@@ -84,6 +84,33 @@ test('an interrupted run shows its safety retry and enters the history once', t 
   assert.equal(store.readState('x').history.length, 1);
 });
 
+test('an interrupted run keeps its log, the exit code and when it was last seen', t => {
+  const { store, dataDir } = sandbox(t);
+  const startedAt = '2026-12-22T05:00:00.000Z';
+  const seen = '2026-12-22T05:07:00.000Z';
+  store.writeState('x', { status: 'running', startedAt, trigger: 'schedule', logFile: 'a.log', launch: 'L1', history: [] });
+  store.writeAlive('x', startedAt, new Date(seen));
+  fs.writeFileSync(path.join(dataDir, 'state', 'x.exit'), 'L1\r\n1\r\n');
+  const [run] = store.readState('x').history;
+  assert.deepEqual([run.logFile, run.exitCode, run.lastSeen], ['a.log', 1, seen]);
+  store.deleteState('x');
+  assert.deepEqual(fs.readdirSync(path.join(dataDir, 'state')), []);
+});
+
+test('the records of an older run are not used', t => {
+  const { store, dataDir } = sandbox(t);
+  store.writeState('x', { status: 'running', startedAt: '2026-12-23T05:00:00.000Z', launch: 'L2', history: [] });
+  store.writeAlive('x', '2026-12-22T05:00:00.000Z');
+  fs.writeFileSync(path.join(dataDir, 'state', 'x.exit'), 'L1\r\n1\r\n');
+  const read = () => store.readState('x').history[0];
+  assert.deepEqual([read().exitCode, read().lastSeen], [undefined, undefined]);
+  // Damaged records, or a run that was not started by Windows.
+  fs.writeFileSync(path.join(dataDir, 'state', 'x.alive'), 'not json');
+  fs.writeFileSync(path.join(dataDir, 'state', 'x.exit'), 'undefined\r\n');
+  store.writeState('x', { status: 'running', startedAt: '2026-12-23T05:00:00.000Z', history: [] });
+  assert.deepEqual([read().exitCode, read().lastSeen], [undefined, undefined]);
+});
+
 test('sending to GitHub that was cut short is read as failed, and the result stays', async t => {
   const { store } = sandbox(t);
   const run = publish => ({ startedAt: '2026-12-22T05:00:00.000Z', finishedAt: '2026-12-22T05:10:00.000Z', ok: true, publish });

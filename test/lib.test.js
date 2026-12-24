@@ -297,6 +297,25 @@ test('the VBS runs paths with percent signs and accents and returns the exit cod
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(data, 'args.json'), 'utf8')), ['id-1', '--data', data, '--retry']);
 });
 
+test('the VBS records the exit code of the runner and which start it was', t => {
+  const fs = require('fs'), path = require('path'), { spawnSync } = require('child_process');
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), 'vbs-João-'));
+  t.after(() => fs.rmSync(data, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(data, 'state'));
+  const runnerPath = path.join(data, 'runner.js');
+  fs.writeFileSync(runnerPath, "require('fs').appendFileSync(__dirname + '/launches.txt', process.env.CLAUDE_SCHEDULER_LAUNCH + '\\n'); process.exit(7);");
+  const vbs = path.join(data, 'x.vbs');
+  fs.writeFileSync(vbs, lib.encodeVbs(lib.renderRunClaudeVbs({ nodePath: process.execPath, runnerPath, taskId: 'id-1', dataDir: data })));
+  const start = () => {
+    assert.equal(spawnSync('wscript.exe', ['//B', '//Nologo', vbs], { timeout: 20000 }).status, 7);
+    return fs.readFileSync(path.join(data, 'state', 'id-1.exit'), 'utf8').trim().split(/\r?\n/);
+  };
+  const [first, second] = [start(), start()];
+  const launches = fs.readFileSync(path.join(data, 'launches.txt'), 'utf8').trim().split('\n');
+  assert.deepEqual([first, second], launches.map(launch => [launch, '7']));
+  assert.notEqual(launches[0], launches[1]);
+});
+
 test('scheduler.list: local times become ISO, and a task that never ran has no last run', async () => {
   const { createScheduler } = require('../scheduler');
   let script;

@@ -48,6 +48,7 @@ Flow: Task Scheduler -> `wscript //B run-claude-<id>.vbs` (hidden, returns the e
 - `done` becomes true only after a successful scheduled run. Manual test runs change neither `done` nor the retry branch, and never write to the task's fixed branch: they start a new branch from it.
 - Retry tasks are separate scheduled tasks named `<task>-retry<attempt>`. One is booked before the run starts, in case the computer shuts down. Its date is kept in `safetyRetryAt` and shown only if the run is interrupted.
 - An interrupted run is added to the history by `readState`. Pass `held: true` when you hold the task lock.
+- What is known about a run that just ended: `state/<id>.alive` (signs of life) and `state/<id>.exit` (exit code, written by the VBS, which outlives the runner). Each names its run; never read one for another. The page names no cause beyond them.
 - A run with `usageLimit` has no step limit and may take 290 minutes. Reaching the limit, or that time, is a success with a warning: never book a retry for it.
 - The first entry of `permissions` in `TOOLS` is the default, and tasks without the field use it.
 - `StartBoundary` must have no UTC offset, or runs shift by an hour when the clocks change.

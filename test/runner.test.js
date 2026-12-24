@@ -1020,3 +1020,48 @@ test('a task with invalid values fails before the agent starts', async t => {
   }
   assert.equal(s.calls().length, 0);
 });
+
+test('a run records signs of life and which start of Windows it was', async t => {
+  const s = sandbox(t, { cli: { sleep: 400 } });
+  s.store.writeTasks([s.task()]);
+  const options = { ...s.options, aliveMs: 50, env: { ...s.env, CLAUDE_SCHEDULER_LAUNCH: 'L1' } };
+  assert.equal(await runTask('task-0001', options), 0);
+  const state = s.store.readState('task-0001');
+  assert.equal(state.launch, 'L1');
+  const alive = JSON.parse(fs.readFileSync(path.join(s.dataDir, 'state', 'task-0001.alive'), 'utf8'));
+  assert.equal(alive.startedAt, state.startedAt);
+  assert.ok(Date.parse(alive.seen) - Date.parse(state.startedAt) >= 300);
+});
+
+test('a late start is a warning', async t => {
+  const s = sandbox(t);
+  const planned = new Date(Date.now() - 30 * 60000);
+  s.store.writeTasks([s.task({ triggerTime: planned.toTimeString().slice(0, 5) })]);
+  assert.equal(await runTask('task-0001', s.options), 0);
+  const state = s.store.readState('task-0001');
+  assert.match(state.warning, /^Started (29|30|31) minutes late; .*asleep or off/);
+  assert.equal(state.history[0].warning, state.warning);
+  assert.equal(state.status, 'succeeded');
+});
+
+for (const kind of ['uncaughtException', 'unhandledRejection'])
+  test(`an ${kind} reaches the log, and the exit code is not 0`, async t => {
+    const s = sandbox(t, { cli: { sleep: 3000 } });
+    s.store.writeTasks([s.task()]);
+    // No test may ask this computer to stay awake.
+    const preload = path.join(s.root, 'crash.js');
+    fs.writeFileSync(preload, `
+      require(${JSON.stringify(path.resolve(__dirname, '../cli'))}).keepAwake = () => () => {};
+      const fs = require('fs');
+      const timer = setInterval(() => {
+        if (!fs.existsSync(${JSON.stringify(path.join(s.root, 'calls.jsonl'))})) return;
+        clearInterval(timer);
+        ${kind === 'uncaughtException' ? "throw new Error('boom');" : "Promise.reject(new Error('boom'));"}
+      }, 20);`);
+    const child = spawn(process.execPath, ['--require', preload, path.resolve(__dirname, '../runner.js'), 'task-0001', '--data', s.dataDir, '--manual'],
+      { env: s.env, windowsHide: true, stdio: 'ignore' });
+    const code = await new Promise(resolve => child.on('close', resolve));
+    assert.equal(code, 1);
+    const [log] = fs.readdirSync(s.store.logsDir);
+    assert.match(fs.readFileSync(path.join(s.store.logsDir, log), 'utf8'), /ERROR \(crash\): Error: boom[\s\S]* at /);
+  });

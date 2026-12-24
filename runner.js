@@ -22,6 +22,7 @@ const LONG_RUN_TIMEOUT_MS = 290 * MINUTE; // a run with a usage limit: less than
 const LOCK_WAIT_MS = 4 * 60 * MINUTE;
 const SAVE_LIMIT_MS = 2 * MINUTE;
 const SUMMARY_LENGTH = 600;
+const ALIVE_MS = 30000;
 
 const MESSAGES = {
   auth: 'The CLI is not logged in. Log in again, then use Run Again.',
@@ -35,13 +36,22 @@ function stamp(date) {
   return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())}_${p(date.getHours())}-${p(date.getMinutes())}-${p(date.getSeconds())}`;
 }
 
+let lastLog = null;
+
+// The console of a hidden run is seen by nobody, so what ends the process goes to the log.
+function logCrash(error) {
+  console.error(error);
+  try { fs.appendFileSync(lastLog, `[${new Date().toTimeString().slice(0, 8)}] ERROR (crash): ${error?.stack || error}\n`); } catch { /* nowhere to write */ }
+}
+
 // The result of a run matters more than its log, so a full disk or a missing folder is not an error here.
 function openLog(store, id, startedAt) {
   const name = `claude-auto-${id}_${stamp(startedAt)}.log`;
   const quietly = action => { try { return action(); } catch { return null; } };
   const fd = quietly(() => {
     fs.mkdirSync(store.logsDir, { recursive: true });
-    return fs.openSync(path.join(store.logsDir, name), 'a');
+    lastLog = path.join(store.logsDir, name);
+    return fs.openSync(lastLog, 'a');
   });
   const raw = text => quietly(() => fs.writeSync(fd, text));
   return { name, raw, line: text => raw(`[${new Date().toTimeString().slice(0, 8)}] ${text}\n`), close: () => quietly(() => fs.closeSync(fd)) };
@@ -125,7 +135,7 @@ const isOver = task => !task.repeat && task.days.length > 0;
 async function runLocked(id, options, launchedAt, atEnd) {
   const {
     store, scheduler, env = process.env, manual = false, retry = false, keepAwake: stayAwake = true,
-    timeoutMs, tickMs, lockWaitMs = LOCK_WAIT_MS, lockPollMs, saveLimitMs = SAVE_LIMIT_MS
+    timeoutMs, tickMs, aliveMs = ALIVE_MS, lockWaitMs = LOCK_WAIT_MS, lockPollMs, saveLimitMs = SAVE_LIMIT_MS
   } = options;
   // Everything may have changed while waiting for the lock.
   const findTask = () => store.readTasks().find(item => item.id === id);
@@ -157,7 +167,7 @@ async function runLocked(id, options, launchedAt, atEnd) {
   const trigger = manual ? 'manual' : retry ? 'retry' : 'schedule';
   const state = {
     ...previous, status: 'waiting', startedAt: startedAt.toISOString(), finishedAt: null,
-    attempts, trigger, logFile: log.name, lastError: null, lastErrorKind: null, lastExitCode: null, warning: null, noChanges: false
+    attempts, trigger, logFile: log.name, launch: env.CLAUDE_SCHEDULER_LAUNCH || null, lastError: null, lastErrorKind: null, lastExitCode: null, warning: null, noChanges: false
   };
   if (!manual) Object.assign(state, { done: false, nextRetryAt: null, safetyRetryAt: null });
   const save = changes => store.writeState(id, Object.assign(state, changes));
@@ -165,14 +175,24 @@ async function runLocked(id, options, launchedAt, atEnd) {
     try { await action(); return true; } catch (e) { log.line(`${what} failed: ${e.message}`); return false; }
   };
   save({});
+  // If this process is ended, the last of these says when.
+  const alive = () => { try { store.writeAlive(id, state.startedAt); } catch { /* the next one may work */ } };
+  alive();
+  const heartbeat = setInterval(alive, aliveMs);
+  atEnd(() => clearInterval(heartbeat));
 
   log.line(`Run started: ${startedAt.toString()} (${trigger}, attempt ${attempts})`);
   log.line(`Task: ${task.name}`);
   log.line(`Project: ${task.projectDir}`);
+  let lateness = null;
   if (trigger === 'schedule') {
-    const planned = lastOccurrence(task, startedAt);
-    const late = planned ? Math.round((startedAt - planned) / MINUTE) : 0;
-    if (late > 5) log.line(`Missed its ${planned.toTimeString().slice(0, 5)} start; running ${late} minutes late.`);
+    // Measured from the launch: waiting for another run is not a late start.
+    const planned = lastOccurrence(task, launchedAt);
+    const late = planned ? Math.round((launchedAt - planned) / MINUTE) : 0;
+    if (late > 5) {
+      log.line(`Missed its ${planned.toTimeString().slice(0, 5)} start; running ${late} minutes late.`);
+      lateness = `Started ${late} minutes late; the computer is usually asleep or off when this happens.`;
+    }
   }
 
   const delay = manual ? null : retryDelayMinutes(attempts);
@@ -322,6 +342,8 @@ async function runLocked(id, options, launchedAt, atEnd) {
     return 0;
   }
 
+  outcome.warning = [lateness, outcome.warning].filter(Boolean).join(' ') || null;
+
   // The task may have been disabled during the run.
   let latest = task;
   try { latest = findTask(); } catch (e) { log.line(e.message); }
@@ -391,8 +413,12 @@ async function main(argv) {
 }
 
 if (require.main === module) {
+  for (const event of ['uncaughtException', 'unhandledRejection']) process.on(event, error => {
+    logCrash(error);
+    process.exit(1);
+  });
   main(process.argv.slice(2)).then(code => { process.exitCode = code; }, error => {
-    console.error(error);
+    logCrash(error);
     process.exitCode = 1;
   }).finally(() => {
     // Windows starts no later run while this process lives, whatever may still hold it open.
