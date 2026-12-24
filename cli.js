@@ -131,7 +131,7 @@ function runProgram(file, args, { cwd, env, input = '', limitMs, maxBuffer = 64 
   });
 }
 
-function runCli({ file, args, cwd, env, prompt, onOutput, timeoutMs, tickMs = 5000, onAlive = () => {}, onSuspend = () => {} }) {
+function runCli({ file, args, cwd, env, prompt, onOutput, timeoutMs, tickMs = 5000, onAlive = () => {}, onSuspend = () => {}, shouldStop = () => false }) {
   return new Promise((resolve, reject) => {
     const command = commandLine(file, args);
     const from = Date.now();
@@ -141,6 +141,7 @@ function runCli({ file, args, cwd, env, prompt, onOutput, timeoutMs, tickMs = 50
     confirm();
     let ticks = 0;
     let timedOut = false;
+    let stopped = false;
     let awake = 0;
     let grace = null;
     let last = Date.now();
@@ -155,8 +156,10 @@ function runCli({ file, args, cwd, env, prompt, onOutput, timeoutMs, tickMs = 50
       last = Date.now();
       if (ticks++ % 12 === 0) confirm();
       if (gap > tickMs + 60000) onSuspend(gap);
-      if (awake >= timeoutMs && !timedOut && !hasEnded(child)) {
-        timedOut = true;
+      if (timedOut || stopped || hasEnded(child)) return;
+      stopped = shouldStop();
+      timedOut = !stopped && awake >= timeoutMs;
+      if (stopped || timedOut) {
         killTree(child.pid).then(() => { grace ??= setTimeout(finish, EXIT_GRACE_MS, null); });
       }
     }, tickMs);
@@ -170,7 +173,7 @@ function runCli({ file, args, cwd, env, prompt, onOutput, timeoutMs, tickMs = 50
       clearTimeout(grace);
       child.stdout.destroy();
       child.stderr.destroy();
-      resolve({ code, timedOut });
+      resolve({ code, timedOut, ...(stopped && { stopped }) });
     };
     child.on('exit', code => { grace ??= setTimeout(finish, EXIT_GRACE_MS, code); });
     child.on('close', finish);

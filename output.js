@@ -54,6 +54,7 @@ function createOutput(tool, write) {
   }
 
   return {
+    usage: () => summary.usage || null,
     push(chunk, stream) {
       const text = decoders[stream].decode(chunk, { stream: true });
       if (stream === 'stdout' && event) return pushEvents(text);
@@ -62,7 +63,7 @@ function createOutput(tool, write) {
     },
     end() {
       if (line || tooLong) endLine();
-      const { finished, ...result } = summary;
+      const { finished, usage, ...result } = summary;
       // Exit code 0 alone does not prove that the work is done.
       if (sawEvents && !finished) result.error ||= 'The CLI stopped before it finished.';
       const text = event ? result.text : plain.replace(/^[\udc00-\udfff]/, '').trim();

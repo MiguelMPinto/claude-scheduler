@@ -1,6 +1,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const { TOOLS, buildToolArgs, buildInput, agentEnv, projectDirError, branchError, validateTaskInput, classifyResult, retryDelayMinutes, cut, SCHEDULER_LIMIT_HOURS } = require('./lib');
 const { isPending, lastOccurrence } = require('./schedule');
 const { createStore, acquireLock } = require('./store');
@@ -17,6 +18,7 @@ const { publishRun, projectRepo, NOT_SENT } = require('./github');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const MINUTE = 60000;
 const RUN_TIMEOUT_MS = 60 * MINUTE;
+const LONG_RUN_TIMEOUT_MS = 290 * MINUTE; // a run with a usage limit: less than the 5-hour window it works in
 const LOCK_WAIT_MS = 4 * 60 * MINUTE;
 const SAVE_LIMIT_MS = 2 * MINUTE;
 const SUMMARY_LENGTH = 600;
@@ -123,7 +125,7 @@ const isOver = task => !task.repeat && task.days.length > 0;
 async function runLocked(id, options, launchedAt, atEnd) {
   const {
     store, scheduler, env = process.env, manual = false, retry = false, keepAwake: stayAwake = true,
-    timeoutMs = RUN_TIMEOUT_MS, tickMs, lockWaitMs = LOCK_WAIT_MS, lockPollMs, saveLimitMs = SAVE_LIMIT_MS
+    timeoutMs, tickMs, lockWaitMs = LOCK_WAIT_MS, lockPollMs, saveLimitMs = SAVE_LIMIT_MS
   } = options;
   // Everything may have changed while waiting for the lock.
   const findTask = () => store.readTasks().find(item => item.id === id);
@@ -184,7 +186,7 @@ async function runLocked(id, options, launchedAt, atEnd) {
 
   // What the history keeps about this run, besides its result.
   const details = {
-    tool: task.tool, model: task.model, effort: task.effort || '',
+    tool: task.tool, model: task.model, effort: task.effort || '', permissions: task.permissions || '',
     base: null, baseBranch: null, existing: [], repo: null, sessionId: null, forkedFrom: null,
     files: null, insertions: null, deletions: null, commits: null, tokens: null, costUsd: null, summary: ''
   };
@@ -230,7 +232,7 @@ async function runLocked(id, options, launchedAt, atEnd) {
     }
     // A test run must not change the branch that the next attempt continues on.
     save(manual ? { lastBranch: branch } : { branch, lastBranch: branch });
-    Object.assign(details, { tool: task.tool, model: task.model, effort: task.effort || '' });
+    Object.assign(details, { tool: task.tool, model: task.model, effort: task.effort || '', permissions: task.permissions || '' });
     const { file } = await findTool(task.tool, store.readSettings(), env);
     const context = await buildContext({ task, store, top: repo?.top, env });
     details.forkedFrom = context.forkedFrom;
@@ -238,10 +240,25 @@ async function runLocked(id, options, launchedAt, atEnd) {
     if (context.sessionId) log.line(`Continuing from a copy of session ${context.sessionId}`);
     if (context.warning) log.line(context.warning);
     const output = createOutput(task.tool, log.raw);
+    const usageFile = path.join(os.tmpdir(), `claude-scheduler-usage-${task.id}.json`);
+    if (task.usageLimit) atEnd(() => fs.rmSync(usageFile, { force: true }));
+    let limit = null;
+    // The agent reads the file; this is what stops it if it goes on.
+    const watchUsage = () => {
+      const usage = task.usageLimit && output.usage();
+      if (!usage) return false;
+      try { fs.writeFileSync(usageFile, JSON.stringify(usage)); } catch { /* the next one may work */ }
+      const reached = [['5-hour', usage.fiveHour], ['weekly', usage.weekly]].find(([, percent]) => percent >= task.usageLimit);
+      if (reached) limit = `Stopped at ${reached[1]}% of the ${reached[0]} limit. The work may not be finished.`;
+      return Boolean(reached);
+    };
     const start = cwd => {
-      log.line(`Tool: ${task.tool} (${file})${task.model ? `, model ${task.model}` : ''}${task.effort ? `, effort ${task.effort}` : ''}`);
+      log.line(`Tool: ${task.tool} (${file})${task.model ? `, model ${task.model}` : ''}${task.effort ? `, effort ${task.effort}` : ''}${task.permissions ? `, permissions ${task.permissions}` : ''}${task.usageLimit ? `, up to ${task.usageLimit}% of the usage limit` : ''}`);
       return runCli({
-        file, args: buildToolArgs(task, branch, context), cwd, env: agentEnv(task, env), prompt: buildInput(task, branch, context.text), timeoutMs, tickMs,
+        file, args: buildToolArgs(task, branch, context), cwd, prompt: buildInput(task, branch, context.text), tickMs,
+        env: { ...agentEnv(task, env), ...(task.usageLimit && { CLAUDE_SCHEDULER_USAGE: usageFile }) },
+        timeoutMs: timeoutMs ?? (task.usageLimit ? LONG_RUN_TIMEOUT_MS : RUN_TIMEOUT_MS),
+        shouldStop: watchUsage,
         onOutput: output.push,
         onAlive: rememberAgent,
         onSuspend: gap => log.line(`The computer was asleep for about ${Math.round(gap / MINUTE)} minutes.`)
@@ -266,7 +283,9 @@ async function runLocked(id, options, launchedAt, atEnd) {
       const names = await changedRefs(repo.top, branch, before);
       if (names.length) changed = `Changed during the run: ${names.slice(0, 5).join(', ')}${names.length > 5 ? ` and ${names.length - 5} more` : ''}.`;
     });
-    outcome.warning = [outcome.warning, changed, context.warning].filter(Boolean).join(' ') || null;
+    const outOfTime = task.usageLimit && run.timedOut && 'Stopped after its longest time. The work may not be finished.';
+    outcome.warning = [run.stopped && limit, outOfTime, outcome.warning, changed, context.warning].filter(Boolean).join(' ') || null;
+    if (run.stopped || outOfTime) return { ok: true, kind: null, code: 0 }; // asked for, so not a failure
     const result = { ...classifyResult({ tool: task.tool, code: run.code, output: tail, error, timedOut: run.timedOut, answered }), code: run.code };
     if (!result.ok) {
       result.message = MESSAGES[result.kind] || error || (run.code === 0 ? 'The CLI ended without an answer.' : firstWords(tail) || `The CLI ended with exit code ${run.code}.`);

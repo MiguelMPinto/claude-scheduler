@@ -254,6 +254,8 @@ function basename(projectDir) {
 
 const toolLabel = id => meta.tools.find(tool => tool.id === id)?.label || id || 'Claude Code';
 
+const permissionText = (tool, mode) => meta.tools.find(({ id }) => id === tool)?.permissions?.find(([id]) => id === mode)?.[1] || mode;
+
 function modelText(tool, model) {
   const known = meta.tools.find(item => item.id === tool)?.models?.find(([id]) => id === model);
   return known ? known[1] : model || '';
@@ -987,7 +989,7 @@ function taskFacts(task) {
       ['Schedule', `${scheduleText(task)}, ${task.triggerTime}`],
       ['Windows', windows.entry ? `${sentence(windows.text)} Last result: ${resultText(windows.entry.lastResult)}` : windows.text],
       ['Folder', el('span', { className: 'path', text: task.projectDir })],
-      ['Tool', [toolLabel(task.tool), modelText(task.tool, task.model), task.effort && `${task.effort} effort`].filter(Boolean).join(', ')]
+      ['Tool', [toolLabel(task.tool), modelText(task.tool, task.model), task.effort && `${task.effort} effort`, permissionText(task.tool, task.permissions), task.usageLimit > 0 && `up to ${task.usageLimit}% of the usage limit`].filter(Boolean).join(', ')]
     ]),
     el('div', { className: 'actions' },
       button('Edit', () => { closeDetails(); openTask(task); }, { key: 'edit' }),
@@ -1052,7 +1054,7 @@ function runBody(task, run, { heading = true } = {}) {
       ['Commits', typeof run.commits === 'number' ? String(run.commits) : ''],
       ['Tokens', tokensText(run.tokens || {})],
       ['Cost', costText(run.costUsd)],
-      ['Tool', run.tool && [toolLabel(run.tool), modelText(run.tool, run.model), run.effort && `${run.effort} effort`].filter(Boolean).join(', ')],
+      ['Tool', run.tool && [toolLabel(run.tool), modelText(run.tool, run.model), run.effort && `${run.effort} effort`, permissionText(run.tool, run.permissions)].filter(Boolean).join(', ')],
       ['Session', run.forkedFrom ? 'Continued from a copy of an earlier session' : ''],
       ['Branch', run.branch && el('span', { className: 'path', text: run.branch })]
     ]),
@@ -1106,7 +1108,7 @@ function toolOptions() {
 }
 
 // Without model and effort, the tool's defaults apply. A tool that the server does not know keeps its values.
-function setTool(id, model, effort = '') {
+function setTool(id, model, effort = '', permissions = '', usageLimit = 0) {
   if (!meta.tools.some(tool => tool.id === id) && ![...$('tool').options].some(({ value }) => value === id)) $('tool').append(option(id, id));
   $('tool').value = id;
   const spec = toolSpec() || { models: null, defaultModel: '' };
@@ -1122,9 +1124,23 @@ function setTool(id, model, effort = '') {
   $('effortField').hidden = !efforts.length;
   $('effort').replaceChildren(option('CLI default', ''), ...efforts.map(name => option(capital(name), name)));
   $('effort').value = effort;
+  const modes = [...(spec.permissions || [])];
+  if (permissions && !modes.some(([known]) => known === permissions)) modes.push([permissions, permissions, '']);
+  $('permissions').replaceChildren(...modes.map(([known, label]) => option(label, known)));
+  $('permissions').value = permissions || modes[0]?.[0] || '';
+  showPermissions();
+  $('usageField').hidden = !spec.reportsUsage;
+  const limits = [...new Set([50, 60, 70, 80, 90, 95, ...(usageLimit ? [usageLimit] : [])])].sort((a, b) => a - b);
+  $('usageLimit').replaceChildren(option('The work is done, one hour at most', '0'), ...limits.map(percent => option(`${percent}% of the usage limit`, String(percent))));
+  $('usageLimit').value = String(spec.reportsUsage ? usageLimit : 0);
   showModelText();
   renderTool();
   renderSessionNote();
+}
+
+function showPermissions() {
+  const mode = toolSpec()?.permissions?.find(([id]) => id === $('permissions').value);
+  $('permissionsHint').textContent = mode?.[2] || '';
 }
 
 function showModelText() {
@@ -1172,6 +1188,8 @@ function taskFromForm(base) {
     tool: $('tool').value,
     model: $('model').value === OTHER_MODEL ? $('modelText').value.trim() : $('model').value,
     effort: $('effort').value,
+    permissions: $('permissions').value,
+    usageLimit: Number($('usageLimit').value) || 0,
     days,
     runDate: days.length ? null : $('runDate').value,
     repeat: $('repeat').checked,
@@ -1258,7 +1276,7 @@ function fillForm(task) {
   $('context').checked = task.context === true;
   $('github').checked = task.github === true;
   formSession = task.session || null;
-  setTool(task.tool || 'claude', task.model, task.effort);
+  setTool(task.tool || 'claude', task.model, task.effort, task.permissions, task.usageLimit);
   setIsolation(task.isolation || 'worktree');
   $('advanced').open = task.isolation === 'none' || Boolean(task.branch);
   daysToSelection(task.days || ['daily']);
@@ -1638,11 +1656,11 @@ async function loadMeta() {
 // The list of tools can arrive after the editor was opened, so what is already in the form stays.
 function fillTools(first) {
   const changed = isFormChanged();
-  const { tool, model, effort, prompt } = taskFromForm();
+  const { tool, model, effort, permissions, usageLimit, prompt } = taskFromForm();
   const fresh = first && !selectedTaskId;
   if (fresh && !prompt) $('prompt').value = meta.defaultPrompt;
   $('tool').replaceChildren(...toolOptions());
-  setTool(tool, fresh && !model ? undefined : model, effort);
+  setTool(tool, fresh && !model ? undefined : model, effort, permissions, usageLimit);
   if (!changed) rememberForm();
 }
 
@@ -1687,6 +1705,7 @@ function connect() {
     showModelText();
     if (!$('modelText').hidden) $('modelText').focus();
   }, 'change');
+  on('permissions', showPermissions, 'change');
   on('isolation', () => setIsolation($('isolation').value), 'change');
   on('projectDir', projectEdited, 'input');
   on('session', () => {

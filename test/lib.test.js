@@ -137,6 +137,12 @@ for (const [label, task, sessionId, expected] of [
   ['claude', { model: 'opus' }, null, ['-p', '--model', 'opus', ...CLAUDE]],
   ['claude with effort', { model: 'opus', effort: 'max' }, null, ['-p', '--model', 'opus', '--effort', 'max', ...CLAUDE]],
   ['claude fork', { model: 'opus' }, SID, ['-p', '--model', 'opus', ...CLAUDE, '--resume', SID, '--fork-session']],
+  ...[['auto', 'auto'], ['acceptEdits', 'acceptEdits'], ['plan', 'plan']].map(([permissions, mode]) => (
+    [`claude in ${mode} mode`, { model: 'opus', permissions }, null, ['-p', '--model', 'opus', '--permission-mode', mode, ...CLAUDE.slice(1)]])),
+  ['claude in bypass mode', { model: 'opus', permissions: 'bypass' }, null, ['-p', '--model', 'opus', ...CLAUDE]],
+  ['codex read only', { tool: 'codex', model: '', permissions: 'read-only' }, null, [...CODEX.slice(0, 4), 'read-only', '-']],
+  ['codex in auto mode', { tool: 'codex', model: '', permissions: 'auto' }, null, [...CODEX.slice(0, 3), '--approve-for-me', '-']],
+  ['codex in bypass mode', { tool: 'codex', model: '', permissions: 'bypass' }, null, [...CODEX.slice(0, 3), '--dangerously-bypass-approvals-and-sandbox', '-']],
   ['codex', { tool: 'codex', model: '' }, null, [...CODEX, '-']],
   ['codex with effort', { tool: 'codex', model: 'gpt-6', effort: 'high' }, null, [...CODEX, '--model', 'gpt-6', '-c', 'model_reasoning_effort=high', '-']],
   ['codex fork', { tool: 'codex', model: 'gpt-6' }, SID, [...CODEX, '--model', 'gpt-6', 'fork', SID, '-']],
@@ -215,6 +221,27 @@ test('validateTaskInput: effort, context, session and github', () => {
     [{ session: { tool: 'claude', id: '../x' } }, 'Invalid SESSION'], [{ session: { tool: 'claude' } }, 'Invalid SESSION'],
     [{ github: true, isolation: 'none' }, 'GITHUB needs a separate git branch']
   ]) assert.equal(check(overrides), expected);
+});
+
+test('validateTaskInput: a permission mode must belong to the tool', () => {
+  for (const permissions of [undefined, 'bypass', 'auto', 'acceptEdits', 'plan']) assert.equal(check({ permissions }), null);
+  assert.equal(check({ permissions: 'sandbox' }), 'Invalid PERMISSIONS');
+  assert.equal(check({ permissions: '--foo' }), 'Invalid PERMISSIONS');
+  assert.equal(check({ tool: 'codex', model: '', permissions: 'sandbox' }), null);
+  assert.equal(check({ tool: 'gemini', model: '', permissions: 'plan' }), 'Invalid PERMISSIONS');
+});
+
+test('validateTaskInput: a usage limit is a percentage, for tools that report it', () => {
+  for (const usageLimit of [undefined, 0, 10, 90, 95]) assert.equal(check({ usageLimit }), null);
+  for (const usageLimit of [5, 100, 90.5, '90', -1, NaN]) assert.equal(check({ usageLimit }), 'Invalid USAGELIMIT');
+  assert.equal(check({ tool: 'gemini', model: '', usageLimit: 90 }), 'Invalid USAGELIMIT');
+});
+
+test('every tool says which permission modes it has', () => {
+  for (const { permissions } of Object.values(lib.TOOLS)) {
+    assert.ok(permissions.length);
+    for (const mode of permissions) assert.ok(mode.length === 3 && mode.every(text => typeof text === 'string' && text));
+  }
 });
 
 test('every tool says how to install it', () => {
