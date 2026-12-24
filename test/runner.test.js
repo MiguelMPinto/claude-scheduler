@@ -8,6 +8,10 @@ const { acquireLock } = require('../store');
 const { sandbox } = require('./helpers/sandbox');
 const { runTask } = require('../runner');
 
+const usageLine = (hours, week) => JSON.stringify({
+  type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: { five_hour: { utilization: hours }, seven_day: { utilization: week } } }
+});
+
 describe('runner', { concurrency: 6 }, () => {
 test('runs the prompt once in an isolated branch and leaves main untouched', async t => {
   const s = sandbox(t, { cli: { write: 'new.txt', output: 'done' } });
@@ -646,13 +650,9 @@ const REPORT = jsonl([
   { type: 'result', subtype: 'success', is_error: false, result: 'Tudo feito.', total_cost_usd: 0.04, usage: { input_tokens: 10, output_tokens: 20 } }
 ]);
 
-const usageLine = (hours, week) => JSON.stringify({
-  type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: { five_hour: { utilization: hours }, seven_day: { utilization: week } } }
-});
-
 for (const [name, hours, week] of [['5-hour', 0.91, 0.2], ['weekly', 0.1, 0.9]]) {
   test(`a run with a usage limit stops at it, keeps the work and does not try again: ${name}`, { timeout: 60000 }, async t => {
-    const s = sandbox(t, { cli: { write: 'new.txt', output: usageLine(hours, week), silent: true, sleep: 50000 } });
+    const s = sandbox(t, { cli: { write: 'new.txt', output: `${usageLine(0.5, 0.5)}\n${usageLine(hours, week)}`, silent: true, sleep: 50000 } });
     s.store.writeTasks([s.task({ usageLimit: 90 })]);
     assert.equal(await runTask('task-0001', { ...s.options, tickMs: 100 }), 0);
     const state = s.store.readState('task-0001');
@@ -1172,4 +1172,91 @@ test('watch never starts beside an agent it cannot end', async t => {
   assert.equal(await runTask('task-0001', { ...watched(s), watch: true }), 0);
   assert.deepEqual([s.scheduled, s.calls()], [[], []]);
   assert.equal(s.store.readState('task-0001', { held: true }).attempts, 1);
+});
+
+// ---- the usage limit, when there was no work
+
+const limitResult = JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: "You've hit your limit" });
+const once = { days: [], runDate: '2099-01-01' };
+const hoursFromNow = iso => Math.round((new Date(iso) - Date.now()) / 3600000);
+
+for (const [name, hours, week, wait] of [['5-hour', 0.92, 0.2, 5], ['weekly', 0.95, 0.92, 24]]) {
+  test(`starting above the ${name} limit is not done and is booked later`, { timeout: 60000 }, async t => {
+    const s = sandbox(t, { cli: { output: usageLine(hours, week), silent: true, sleep: 50000 } });
+    s.store.writeTasks([s.task({ ...once, usageLimit: 90 })]);
+    assert.equal(await runTask('task-0001', { ...s.options, tickMs: 100 }), 0);
+    const state = s.store.readState('task-0001');
+    assert.deepEqual([state.status, state.done, state.attempts, state.lastError], ['pending', false, 0, null]);
+    assert.equal(state.warning, `Did not run: the ${name} limit was already at 92%.`);
+    assert.equal(hoursFromNow(state.nextRetryAt), wait);
+    assert.deepEqual(names(s), ['retry 1', 'retry 0', 'unretry 1']);
+    const [run] = state.history;
+    assert.deepEqual([run.ok, run.notRun, run.error, run.publish], [false, true, null, null]);
+  });
+}
+
+test('a repeating task above the limit waits for its next date, and a manual run books nothing', async t => {
+  const s = sandbox(t, { cli: { output: `${usageLine(0.93, 0.2)}\n${limitResult}`, code: 1 } });
+  s.store.writeTasks([s.task({ usageLimit: 90, repeat: true })]);
+  assert.equal(await runTask('task-0001', s.options), 0);
+  let state = s.store.readState('task-0001');
+  assert.deepEqual([state.status, state.done, state.attempts, state.nextRetryAt], ['pending', false, 0, null]);
+  assert.deepEqual(names(s), ['retry 1', 'unretry 1']);
+  s.scheduled.length = 0;
+  s.store.writeTasks([s.task({ ...once, usageLimit: 90 })]);
+  assert.equal(await runTask('task-0001', { ...s.options, manual: true }), 0);
+  state = s.store.readState('task-0001');
+  assert.deepEqual([state.done, state.nextRetryAt, names(s)], [false, null, []]);
+  assert.match(state.warning, /^Did not run/);
+});
+
+test('a later attempt above the limit uses no attempt, and stays on its branch', async t => {
+  const s = sandbox(t, { cli: { output: `${usageLine(0.93, 0.2)}\n${limitResult}`, code: 1 } });
+  s.store.writeTasks([s.task({ ...once, usageLimit: 90 })]);
+  s.git('branch', 'auto/earlier');
+  s.store.writeState('task-0001', { status: 'failed', done: false, attempts: 2, branch: 'auto/earlier' });
+  assert.equal(await runTask('task-0001', { ...s.options, retry: true }), 0);
+  const state = s.store.readState('task-0001');
+  assert.deepEqual([state.attempts, state.branch], [2, 'auto/earlier']);
+  assert.ok(state.nextRetryAt);
+  assert.deepEqual(names(s), ['retry 3', 'retry 2', 'unretry 3']);
+});
+
+test('the safety retry stays when the start after the limit cannot be booked', async t => {
+  const s = sandbox(t, { cli: { output: limitResult, code: 1 } });
+  s.store.writeTasks([s.task({ ...once, usageLimit: 90 })]);
+  const book = s.scheduler.registerRetry;
+  s.scheduler.registerRetry = async (...args) => { if (args[1] === 0) throw new Error('no'); return book(...args); };
+  await runTask('task-0001', s.options);
+  const state = s.store.readState('task-0001');
+  assert.equal(hoursFromNow(state.nextRetryAt), 6);
+  assert.deepEqual(names(s), ['retry 1']);
+});
+
+test('the limit of the CLI without any change did not run', async t => {
+  const s = sandbox(t, { cli: { output: `${usageLine(0.89, 0.2)}\n${limitResult}`, code: 1 } });
+  s.store.writeTasks([s.task({ ...once, usageLimit: 90 })]);
+  await runTask('task-0001', s.options);
+  const state = s.store.readState('task-0001');
+  assert.deepEqual([state.status, state.done, hoursFromNow(state.nextRetryAt)], ['pending', false, 5]);
+  assert.equal(state.warning, 'Did not run: the usage limit was reached.');
+});
+
+test('the real limit between two checks, after some work, is a success without retry', async t => {
+  const s = sandbox(t, { cli: { write: 'new.txt', output: `${usageLine(0.89, 0.2)}\n${limitResult}`, code: 1 } });
+  s.store.writeTasks([s.task({ ...once, usageLimit: 90 })]);
+  assert.equal(await runTask('task-0001', s.options), 0);
+  const state = s.store.readState('task-0001');
+  assert.deepEqual([state.status, state.done, state.nextRetryAt, state.lastError], ['succeeded', true, null, null]);
+  assert.match(state.warning, /reached the usage limit.*may not be finished/);
+  assert.equal(s.git('show', `${state.lastBranch}:new.txt`), 'made by agent');
+});
+
+test('no usage readings warns', async t => {
+  const s = sandbox(t, { cli: { write: 'new.txt' } });
+  s.store.writeTasks([s.task({ usageLimit: 90 })]);
+  await runTask('task-0001', s.options);
+  const state = s.store.readState('task-0001');
+  assert.deepEqual([state.status, state.done], ['succeeded', true]);
+  assert.match(state.warning, /No usage readings/);
 });

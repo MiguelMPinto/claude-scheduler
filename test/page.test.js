@@ -1027,3 +1027,14 @@ test('a new task keeps the computer awake; a saved one without the choice does n
   assert.equal(p.run('taskFromForm(item).stayAwake'), false);
   assert.match(require('fs').readFileSync(require('path').join(__dirname, '../index.html'), 'utf8'), /plugged in.*lid open.*already asleep/);
 });
+
+test('a run that did not run is not called a failure', () => {
+  const p = page();
+  const run = aRun({ ok: false, notRun: true, error: null, warning: 'Did not run: the weekly limit was already at 92%.' });
+  assert.match(p.set({ theRun: run }).run('runResult(theRun)').text, /^Did not run /);
+  p.context.list = [task({ history: [run], lastRun: run })];
+  p.run('tasks = list');
+  assert.doesNotMatch(p.run('summaryText()'), /failed/);
+  const item = task({ status: 'pending', warning: run.warning, nextRetryAt: '2099-01-01T05:00:00' });
+  assert.match(text(p.set({ item }).run('statusLine(item)')), /already at 92%\. Starts /);
+});

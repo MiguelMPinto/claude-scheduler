@@ -23,6 +23,8 @@ const LONG_RUN_TIMEOUT_MS = 290 * MINUTE; // a run with a usage limit: less than
 const LOCK_WAIT_MS = 4 * 60 * MINUTE;
 const SAVE_LIMIT_MS = 2 * MINUTE;
 const SUMMARY_LENGTH = 600;
+const WINDOW_HOURS = { '5-hour': 5, weekly: 24 }; // how long until a limit may have renewed
+const NO_READINGS = 'No usage readings arrived, so the limit was not checked.';
 const ALIVE_MS = 30000;
 
 const MESSAGES = {
@@ -244,8 +246,11 @@ async function runLocked(id, options, launchedAt, atEnd) {
 
   const outcome = { warning: null, incomplete: false, noChanges: false };
 
+  let tipBefore = null;
+
   // A retry continues the work of the attempts before it, so it counts from where they started.
   const rememberStart = (branch, from) => (base, tip) => {
+    tipBefore = tip;
     const sameBranch = !base && !manual && previous.branch === branch;
     details.base = (sameBranch && retry && previous.base) || tip;
     details.baseBranch = (sameBranch ? previous.baseBranch : base && from) || null;
@@ -336,12 +341,43 @@ async function runLocked(id, options, launchedAt, atEnd) {
     });
     const outOfTime = task.usageLimit && run.timedOut && 'Stopped after its longest time. The work may not be finished.';
     outcome.warning = [run.stopped && limit, outOfTime, outcome.warning, changed, context.warning].filter(Boolean).join(' ') || null;
-    if (run.stopped || outOfTime) return { ok: true, kind: null, code: 0 }; // asked for, so not a failure
-    const result = { ...classifyResult({ tool: task.tool, code: run.code, output: tail, error, timedOut: run.timedOut, answered }), code: run.code };
+    const asked = run.stopped || outOfTime; // so not a failure
+    const result = asked ? { ok: true, kind: null, code: 0 }
+      : { ...classifyResult({ tool: task.tool, code: run.code, output: tail, error, timedOut: run.timedOut, answered }), code: run.code };
+    if (task.usageLimit) {
+      const checked = await usageOutcome(task, { output, run, result, repo, branch, said: error || tail });
+      if (checked) return checked;
+    }
     if (!result.ok) {
       result.message = MESSAGES[result.kind] || error || (run.code === 0 ? 'The CLI ended without an answer.' : firstWords(tail) || `The CLI ended with exit code ${run.code}.`);
     }
     return result;
+  };
+
+  // What the usage limit makes of a run: it did not run when it started at the limit, or met the limit of the
+  // CLI without changing anything. One that did work and then met it is finished, with a warning.
+  const usageOutcome = async (task, { output, run, result, repo, branch, said }) => {
+    const first = output.firstUsage();
+    const over = first && [['weekly', first.weekly], ['5-hour', first.fiveHour]].find(([, percent]) => percent >= task.usageLimit);
+    const quota = result.kind === 'quota';
+    if (!first && result.ok) outcome.warning = [outcome.warning, NO_READINGS].filter(Boolean).join(' ');
+    const notRun = (window, message) => {
+      // Without the text about stopping: nothing was started.
+      outcome.warning = message;
+      return { ok: false, notRun: WINDOW_HOURS[window], kind: null, retry: false, code: 0, message };
+    };
+    if (over && (run.stopped || quota)) return notRun(over[0], `Did not run: the ${over[0]} limit was already at ${over[1]}%.`);
+    if (!quota) return null;
+    // Outside git nothing shows what was done, so a run that reported a reading counts as work.
+    const worked = !repo ? Boolean(first) : outcome.incomplete
+      || (!outcome.noChanges && await git(repo.top, ['rev-parse', `refs/heads/${branch}`]).catch(() => null) !== tipBefore);
+    if (!worked) {
+      const last = output.usage();
+      const weekly = last ? last.weekly > last.fiveHour : /weekly/i.test(said);
+      return notRun(weekly ? 'weekly' : '5-hour', 'Did not run: the usage limit was reached.');
+    }
+    outcome.warning = ['The CLI reached the usage limit. The work may not be finished.', outcome.warning].filter(Boolean).join(' ');
+    return { ok: true, kind: null, code: 0 };
   };
 
   if (stayAwake) atEnd(keepAwake(message => log.line(`Cannot keep the computer awake: ${message}`)));
@@ -380,16 +416,22 @@ async function runLocked(id, options, launchedAt, atEnd) {
   let latest = task;
   try { latest = findTask(); } catch (e) { log.line(e.message); }
   const active = Boolean(latest) && latest.enabled !== false;
-  const exitCode = result.ok ? 0 : result.code || 1;
+  const notRun = Boolean(result.notRun);
+  const exitCode = result.ok || notRun ? 0 : result.code || 1;
   const retrying = !manual && active && !result.ok && result.retry && delay !== null;
-  if (!result.ok) log.line(`ERROR (${result.kind}): ${result.message}`);
+  // A repeating task has its next date; a one-time task needs a start of its own.
+  const later = notRun && !manual && active && latest.days.length === 0;
+  // A start that did not run uses no attempt.
+  const used = notRun && !manual ? attempts - 1 : attempts;
+  if (notRun) log.line(result.message);
+  else if (!result.ok) log.line(`ERROR (${result.kind}): ${result.message}`);
   log.line(`Run finished: ${new Date().toString()} (exit code ${exitCode})`);
   const finishedAt = new Date().toISOString();
   const lastBranch = outcome.noChanges ? '' : state.lastBranch || '';
   const nothingNew = !outcome.incomplete && (outcome.noChanges || details.commits === 0);
   const run = {
     startedAt: state.startedAt, finishedAt, ok: result.ok, interrupted: false, trigger, ...details, branch: lastBranch,
-    kind: result.kind, error: result.ok ? null : result.message, warning: outcome.warning, incomplete: outcome.incomplete, noChanges: nothingNew,
+    kind: result.kind, error: result.ok || notRun ? null : result.message, ...(notRun && { notRun }), warning: outcome.warning, incomplete: outcome.incomplete, noChanges: nothingNew,
     logFile: log.name, publish: null
   };
   // Failed runs are partial work, and test runs would fill the repository with pull requests.
@@ -397,12 +439,13 @@ async function runLocked(id, options, launchedAt, atEnd) {
     run.publish = { ...NOT_SENT, status: 'publishing', branch: run.branch, at: finishedAt };
   }
   const saveResult = () => save({
-    status: result.ok ? 'succeeded' : 'failed',
+    status: result.ok ? 'succeeded' : notRun ? 'pending' : 'failed',
+    attempts: used,
     finishedAt, safetyRetryAt: null, lastExitCode: exitCode, lastBranch, noChanges: outcome.noChanges,
     // Until an earlier retry is booked, the one from before the run stands.
-    nextRetryAt: manual && active ? previous.nextRetryAt ?? null : retrying ? state.safetyRetryAt : null,
+    nextRetryAt: manual && active ? previous.nextRetryAt ?? null : retrying || later ? state.safetyRetryAt : null,
     done: manual ? previous.done : result.ok,
-    lastError: result.ok ? null : result.message,
+    lastError: result.ok || notRun ? null : result.message,
     lastErrorKind: result.kind,
     warning: outcome.warning,
     history: [...previous.history, run]
@@ -416,12 +459,14 @@ async function runLocked(id, options, launchedAt, atEnd) {
       await sleep(1000);
     }
   }
-  if (retrying) {
-    const at = new Date(Date.now() + delay * MINUTE);
-    if (await background('Booking the retry', () => scheduler.registerRetry(task, attempts, at))) {
+  if (retrying || later) {
+    const at = new Date(Date.now() + (later ? result.notRun * 60 : delay) * MINUTE);
+    if (await background('Booking the retry', () => scheduler.registerRetry(task, used, at))) {
       log.line(`Next attempt: ${at.toString()}`);
       await background('Saving the date of the retry', () => save({ nextRetryAt: at.toISOString() }));
       wake();
+      // The new one has another number than the safety retry, which goes only once it is booked.
+      if (later && safetyRetry) await background('Removing the safety retry', () => scheduler.unregisterRetry(task, attempts));
     }
   } else if (safetyRetry) await background('Removing the safety retry', () => scheduler.unregisterRetry(task, attempts));
   if (watching) await background('Removing the watch', () => scheduler.unregisterWatch(task));

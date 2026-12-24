@@ -41,6 +41,7 @@ function createOutput(tool, write) {
       sawEvents = true;
       // Not part of the tail: words of the agent must not be read as a message of the CLI.
       try { write(event(value, summary)); } catch { /* an event with an unknown shape */ }
+      summary.firstUsage ||= summary.usage;
     } else if (text.startsWith('{"')) write(`${text}\n`); // half an event
     else show(`${text}\n`);
   }
@@ -55,6 +56,8 @@ function createOutput(tool, write) {
 
   return {
     usage: () => summary.usage || null,
+    // Where the limits stood when the run began.
+    firstUsage: () => summary.firstUsage || null,
     push(chunk, stream) {
       const text = decoders[stream].decode(chunk, { stream: true });
       if (stream === 'stdout' && event) return pushEvents(text);
@@ -63,7 +66,7 @@ function createOutput(tool, write) {
     },
     end() {
       if (line || tooLong) endLine();
-      const { finished, usage, ...result } = summary;
+      const { finished, usage, firstUsage, ...result } = summary;
       // Exit code 0 alone does not prove that the work is done.
       if (sawEvents && !finished) result.error ||= 'The CLI stopped before it finished.';
       const text = event ? result.text : plain.replace(/^[\udc00-\udfff]/, '').trim();

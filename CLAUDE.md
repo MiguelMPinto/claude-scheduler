@@ -52,7 +52,7 @@ Flow: Task Scheduler -> `wscript //B run-claude-<id>.vbs` (hidden, returns the e
 - A start that does nothing writes no state, so the VBS leaves the exit record of the run before it.
 - An interrupted run is added to the history by `readState`. Pass `held: true` when you hold the task lock.
 - What is known about a run that just ended: `state/<id>.alive` (signs of life) and `state/<id>.exit` (exit code, written by the VBS, which outlives the runner). Each names its run; never read one for another. The page names no cause beyond them.
-- A run with `usageLimit` has no step limit and may take 290 minutes. Reaching the limit, or that time, is a success with a warning: never book a retry for it.
+- A run with `usageLimit` has no step limit and may take 290 minutes. It did not run when it starts at or above the limit and is stopped or refused by it, or meets the CLI's usage limit without changing anything: it is not done and uses no attempt; a one-time task is booked again after 5 hours (5-hour limit) or 24 hours (weekly), a repeating task waits for its next date, and a manual run books nothing. A run that did work and then reaches the limit, or that time, is a success with a warning: never book a retry for it.
 - The first entry of `permissions` in `TOOLS` is the default, and tasks without the field use it.
 - `StartBoundary` must have no UTC offset, or runs shift by an hour when the clocks change.
 - The VBS file must stay UTF-16LE with BOM, or paths with accents break.

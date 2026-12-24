@@ -369,7 +369,8 @@ function statusLine(task) {
     failed: { tone: 'bad', icon: 'cross', text: `Failed ${whenText(task.finishedAt)}: ${error}${retry}` },
     interrupted: { tone: 'bad', icon: 'cross', text: `${error}${retry}` }
   };
-  return statement(lines[task.status] || { tone: 'none', icon: 'planned', text: task.nextRetryAt ? `Starts ${whenText(task.nextRetryAt)}` : task.warning || 'Not run yet' });
+  const waits = [task.warning, task.nextRetryAt && `Starts ${whenText(task.nextRetryAt)}`].filter(Boolean).join(' ');
+  return statement(lines[task.status] || { tone: 'none', icon: 'planned', text: waits || 'Not run yet' });
 }
 
 // ---- verification on GitHub
@@ -402,7 +403,8 @@ function verification(task, run, state) {
 
 function notSent(task, run, say, send) {
   let text = 'this run was not sent to GitHub';
-  if (run.ok === false) text = 'failed runs are not sent to GitHub';
+  if (run.notRun) text = 'it did not run';
+  else if (run.ok === false) text = 'failed runs are not sent to GitHub';
   else if (run.trigger === 'manual') text = 'test runs are not sent to GitHub';
   else if (!task.github) text = 'GitHub is off for this task';
   return say('none', 'unverified', `Not verified: ${text}`, run.branch && 'Send to GitHub', send);
@@ -609,7 +611,7 @@ function summary() {
 
 function summaryText() {
   const since = Date.now() - 24 * HOUR;
-  const runs = tasks.flatMap(task => task.history || []).filter(run => new Date(run.startedAt) > since);
+  const runs = tasks.flatMap(task => task.history || []).filter(run => !run.notRun && new Date(run.startedAt) > since);
   const finished = runs.filter(run => run.ok).length;
   const failed = runs.length - finished;
   const running = tasks.filter(task => task.status === 'running').length;
@@ -670,7 +672,7 @@ function stripRange() {
 }
 
 function stripItems({ from, to, now }) {
-  const past = tasks.flatMap(task => (task.history || []).map(run => ({ task, at: new Date(run.startedAt).getTime(), kind: pastKind(task, run) })));
+  const past = tasks.flatMap(task => (task.history || []).filter(run => !run.notRun).map(run => ({ task, at: new Date(run.startedAt).getTime(), kind: pastKind(task, run) })));
   const running = tasks.filter(task => task.status === 'running' && task.startedAt).map(task => ({ task, at: new Date(task.startedAt).getTime(), kind: 'running' }));
   const planned = Schedule.nextOccurrences(tasks, new Date(now), 2).map(({ task, at }) => ({ task, at: at.getTime(), kind: 'planned' }));
   const retries = tasks.filter(task => task.enabled && task.nextRetryAt).map(task => ({ task, at: new Date(task.nextRetryAt).getTime(), kind: 'planned' }));
@@ -847,6 +849,7 @@ function renderAgenda() {
 function pastRuns(day) {
   const key = Schedule.dateKey(day);
   return tasks.flatMap(task => (task.history || [])
+    .filter(run => !run.notRun)
     .map(run => ({ task, run, at: new Date(run.startedAt) }))
     .filter(item => Schedule.dateKey(item.at) === key))
     .sort((a, b) => a.at - b.at);
@@ -1023,6 +1026,7 @@ function runSections(task) {
 function runResult(run) {
   if (!run.finishedAt && !run.interrupted && run.ok !== false) return { tone: 'busy', icon: 'running', text: `Running since ${whenText(run.startedAt)}` };
   if (run.ok) return { tone: 'neutral', icon: 'check', text: `Finished ${whenText(run.finishedAt)}` };
+  if (run.notRun) return { tone: 'none', icon: 'planned', text: `Did not run ${whenText(run.finishedAt)}` };
   const reason = run.error || (run.interrupted && howItEnded(run));
   return { tone: 'bad', icon: 'cross', text: `${run.interrupted ? 'Interrupted' : 'Failed'} ${whenText(run.finishedAt || run.lastSeen || run.startedAt)}${reason ? `: ${sentence(reason)}` : ''}` };
 }

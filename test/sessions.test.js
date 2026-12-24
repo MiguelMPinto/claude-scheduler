@@ -301,3 +301,11 @@ test('buildContext: works in a project without git', async t => {
   assert.deepEqual(await buildContext({ task: s.task({ projectDir: plain, isolation: 'none', context: true }), store: s.store, env: s.env }),
     { text: '', sessionId: null, forkedFrom: null, warning: null });
 });
+
+test('buildContext: a run that did not run is not told to the agent as a failed one', async t => {
+  const s = sandbox(t);
+  s.store.writeTasks([s.task({ context: true })]);
+  s.store.writeState('task-0001', { history: [{ startedAt: '2026-12-22T05:00:00.000Z', ok: false, notRun: true, tool: 'claude' }] });
+  const { text } = await buildContext({ task: s.task({ context: true }), store: s.store, top: s.repo, env: s.env });
+  assert.doesNotMatch(text, /Earlier scheduled runs/);
+});

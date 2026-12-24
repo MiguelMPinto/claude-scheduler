@@ -29,7 +29,7 @@ const CHECKS_TTL = { pending: 30 * SECOND, unknown: 60 * SECOND };
 const CHECKS_DEFAULT_TTL = 600 * SECOND;
 const PUBLISH_BLOCKS = ['unpushed-commits', 'task-name', 'secrets', 'workflows']; // what the user can confirm
 const INTERRUPTED = { status: 'failed', reason: 'interrupted', message: 'Sending to GitHub was interrupted.' };
-const LIGHT_RUN = ['startedAt', 'finishedAt', 'ok', 'interrupted', 'trigger', 'branch'];
+const LIGHT_RUN = ['startedAt', 'finishedAt', 'ok', 'interrupted', 'notRun', 'trigger', 'branch'];
 
 const INPUT_TYPES = {
   string: ['name', 'projectDir', 'triggerTime', 'tool', 'model', 'effort', 'permissions', 'isolation', 'branch', 'prompt', 'runDate'],

@@ -102,7 +102,7 @@ Em **Permissions** escolhes o que a ferramenta pode fazer sem ninguem a responde
 
 ### Trabalhar ate um limite
 
-Com o Claude Code, **Work until** pode ser uma percentagem do limite de utilizacao. A execucao pode entao durar ate 5 horas e para quando o limite de 5 horas ou o semanal chega a essa percentagem. O que estiver feito fica guardado na branch. Sem percentagem, cada execucao tem no maximo 60 passos e uma hora.
+Com o Claude Code, **Work until** pode ser uma percentagem do limite de utilizacao. A execucao pode entao durar ate 5 horas e para quando o limite de 5 horas ou o semanal chega a essa percentagem. O que estiver feito fica guardado na branch. Se a execucao ja comecar nessa percentagem ou acima, a tarefa nao fica concluida nem gasta uma tentativa: uma tarefa **Once** volta a tentar 5 horas depois (limite de 5 horas) ou 24 horas depois (limite semanal), uma tarefa repetida espera pela data seguinte, e um teste manual nao marca nada. Sem percentagem, cada execucao tem no maximo 60 passos e uma hora.
 
 > **Atencao:** em **Bypass permissions** a ferramenta corre qualquer comando sem perguntar. A worktree protege a tua branch, mas nao e uma sandbox: o agente pode aceder ao resto do computador. Agenda apenas prompts em que confias.
 
