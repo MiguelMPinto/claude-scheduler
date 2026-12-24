@@ -567,7 +567,7 @@ function createApp({
   }));
 
   // What Windows really has booked. An entry without a task is a leftover.
-  const RETRY = /-retry\d+$/;
+  const RETRY = /-retry(\d+|-watch)$/;
   const withTask = entries => {
     const ids = new Map(store.readTasks().map(task => [task.taskSchedulerName, task.id]));
     return entries.map(entry => ({ ...entry, taskId: ids.get(entry.name.replace(RETRY, '')) || null, retry: RETRY.test(entry.name) }));
@@ -580,7 +580,9 @@ function createApp({
       ttl: () => SCHEDULE_TTL,
       refresh: req.query.refresh === '1'
     });
-    return { entries: withTask(entries), readAt };
+    // The watch of a task is not a start of it, so it is shown only while Windows runs a run through it.
+    const shown = withTask(entries).filter(({ name, taskId, state }) => !(taskId && name.endsWith('-retry-watch') && state !== 'Running'));
+    return { entries: shown, readAt };
   }));
   app.delete('/api/orphans/:name', json(req => change(async () => {
     const leftovers = withTask(await scheduler.list()).filter(({ taskId }) => !taskId);

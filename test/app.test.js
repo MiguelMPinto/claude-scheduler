@@ -1139,3 +1139,12 @@ test('a helper that cannot start does not stop a save', async t => {
   const s = await server(t, { startAwake: () => { throw new Error('no'); } });
   assert.ok((await s.request('POST', '/api/tasks', s.input({ stayAwake: true }))).task);
 });
+
+test('the watch of a task is not a booking to show, nor a leftover', async t => {
+  const s = await server(t);
+  const { task } = await s.request('POST', '/api/tasks', s.input());
+  s.windows.set(`${task.taskSchedulerName}-retry-watch`, 'x');
+  s.windows.set('Claude-Auto-gone-retry-watch', 'x');
+  const { entries } = (await s.request('GET', '/api/schedule?refresh=1')).json;
+  assert.deepEqual(entries.map(entry => [entry.name, entry.taskId]), [[task.taskSchedulerName, task.id], ['Claude-Auto-gone-retry-watch', null]]);
+});

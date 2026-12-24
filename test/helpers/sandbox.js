@@ -67,7 +67,7 @@ function sandbox(t, { repoName = 'repo', cli = {} } = {}) {
   const store = createStore(dataDir);
   const scheduled = [];
   const record = name => async (...args) => { scheduled.push([name, ...args]); };
-  const scheduler = { registerRetry: record('retry'), unregisterRetry: record('unretry'), disable: record('disable') };
+  const scheduler = { registerRetry: record('retry'), unregisterRetry: record('unretry'), disable: record('disable'), registerWatch: record('watch'), unregisterWatch: record('unwatch') };
   const task = (x = {}) => ({
     // Due now, so that a scheduled run is not a late one.
     id: 'task-0001', name: 'Test task', projectDir: repo, triggerTime: new Date().toTimeString().slice(0, 5), tool: 'claude',

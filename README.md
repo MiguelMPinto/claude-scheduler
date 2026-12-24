@@ -72,7 +72,7 @@ A lista mostra so pastas, nunca ficheiros, e no maximo 1000 de cada vez. As past
 
 Se uma execucao falhar, ha ate tres novas tentativas: ao fim de 15 minutos, 1 hora e 5 horas. As novas tentativas continuam na mesma branch. Se o CLI nao estiver instalado ou nao tiver sessao iniciada, nao ha nova tentativa: resolve o problema e volta a correr a tarefa.
 
-Se o computador se desligar a meio, a tarefa aparece como interrompida, com a hora da proxima tentativa. Podes usar `Run Again` para nao esperar por ela.
+Se o computador se desligar a meio, a tarefa aparece como interrompida, com a hora da proxima tentativa. Se so o processo da execucao parar, com o computador ligado, ela continua sozinha em cerca de 10 minutos, na mesma branch e sem perder o que ficou por gravar (nas tarefas guardadas a partir desta versao). Matar a execucao de proposito faz o mesmo: para a travar, desativa a tarefa. Podes usar `Run Again` para nao esperar.
 
 Uma execucao que nao altera nada nao deixa uma branch vazia.
 

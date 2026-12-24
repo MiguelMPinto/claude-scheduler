@@ -503,7 +503,7 @@ test('a worktree that the agent deleted does not block the commits it made', asy
 test('names that differ only in case are named as the reason', async t => {
   const s = sandbox(t);
   const blob = text => { fs.writeFileSync(path.join(s.root, 'blob'), text); return s.git('hash-object', '-w', path.join(s.root, 'blob')); };
-  for (const [name, text] of [['Read.txt', 'one'], ['read.txt', 'two']]) s.git('-c', 'core.ignorecase=false', 'update-index', '--add', '--cacheinfo', `100644,${blob(text)},${name}`);
+  for (const [name, text] of [['Read.txt', 'one'], ['read.txt', 'another']]) s.git('-c', 'core.ignorecase=false', 'update-index', '--add', '--cacheinfo', `100644,${blob(text)},${name}`);
   s.git('commit', '-qm', 'case');
   s.store.writeTasks([s.task()]);
   await runTask('task-0001', s.options);
@@ -1081,4 +1081,95 @@ test('booking a retry starts the helper that keeps the computer awake', async t 
   s.store.writeTasks([s.task()]);
   await runTask('task-0001', { ...s.options, startAwake, retry: true });
   assert.equal(seen.length, 2);
+});
+
+// ---- the watch that continues an interrupted run
+
+const names = s => s.scheduled.map(([name, , attempt]) => (typeof attempt === 'number' ? `${name} ${attempt}` : name));
+const watched = s => ({ ...s.options, env: { ...s.env, CLAUDE_SCHEDULER_WATCH: '1' } });
+const interrupted = changes => ({ status: 'running', startedAt: '2026-12-22T05:00:00.000Z', trigger: 'schedule', attempts: 1, history: [], ...changes });
+
+test('a run books the watch beside the safety retry and removes both at its normal end', async t => {
+  const s = sandbox(t, { cli: { write: 'new.txt' } });
+  s.store.writeTasks([s.task()]);
+  assert.equal(await runTask('task-0001', watched(s)), 0);
+  assert.deepEqual(names(s), ['retry 1', 'watch', 'unretry 1', 'unwatch', 'disable']);
+});
+
+test('a manual run, the last attempt, and a VBS that cannot watch book none', async t => {
+  const s = sandbox(t, { cli: { code: 7 } });
+  s.store.writeTasks([s.task()]);
+  await runTask('task-0001', { ...watched(s), manual: true });
+  s.store.writeState('task-0001', { status: 'failed', done: false, attempts: 3 });
+  await runTask('task-0001', { ...watched(s), retry: true });
+  s.store.deleteState('task-0001');
+  await runTask('task-0001', s.options);
+  assert.ok(!names(s).includes('watch'));
+});
+
+test('watch does nothing while the run is alive', async t => {
+  const s = sandbox(t);
+  s.store.writeTasks([s.task()]);
+  s.store.writeState('task-0001', interrupted());
+  const release = await acquireLock(s.store.taskKey('task-0001'));
+  assert.equal(await runTask('task-0001', { ...watched(s), watch: true, lockWaitMs: 300, lockPollMs: 50 }), 0);
+  await release();
+  assert.deepEqual([s.scheduled, s.calls(), fs.existsSync(s.store.logsDir)], [[], [], false]);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(s.dataDir, 'state', 'task-0001.json'))).status, 'running');
+});
+
+test('watch continues on the branch, keeping uncommitted files', async t => {
+  const s = sandbox(t, { cli: { write: 'second.txt' } });
+  s.store.writeTasks([s.task()]);
+  const branch = 'auto/task-000-interrupted';
+  const left = path.join(s.worktreesDir, 'left');
+  s.git('worktree', 'add', '-q', '-b', branch, left);
+  fs.writeFileSync(path.join(left, 'first.txt'), 'not committed');
+  s.store.writeState('task-0001', interrupted({ branch, lastBranch: branch, base: s.git('rev-parse', 'HEAD'), baseBranch: 'main' }));
+  assert.equal(await runTask('task-0001', { ...watched(s), watch: true }), 0);
+  const state = s.store.readState('task-0001');
+  assert.deepEqual([state.status, state.attempts, state.trigger, state.branch], ['succeeded', 2, 'retry', branch]);
+  assert.equal(s.git('show', `${branch}:first.txt`), 'not committed');
+  assert.equal(s.git('show', `${branch}:second.txt`), 'made by agent');
+  assert.deepEqual(state.history.map(run => Boolean(run.interrupted)), [true, false]);
+  // The safety retry of the interrupted run goes once the new one is booked. The watch is this very
+  // start, so it is left for its next one to remove.
+  assert.deepEqual(names(s), ['retry 2', 'unretry 1', 'unretry 2', 'disable']);
+  s.scheduled.length = 0;
+  assert.equal(await runTask('task-0001', { ...watched(s), watch: true }), 0);
+  assert.deepEqual(names(s), ['unwatch']);
+  assert.equal(s.calls().filter(call => call.prompt).length, 1);
+});
+
+test('the safety retry is unchanged while the new one cannot be booked', async t => {
+  const s = sandbox(t);
+  s.store.writeTasks([s.task()]);
+  s.store.writeState('task-0001', interrupted());
+  s.scheduler.registerRetry = async () => { throw new Error('no'); };
+  assert.equal(await runTask('task-0001', { ...watched(s), watch: true }), 0);
+  assert.ok(!names(s).includes('unretry 1'));
+});
+
+for (const [name, task, state] of [
+  ['the run ended', {}, { status: 'failed', attempts: 1 }],
+  ['no attempts are left', {}, interrupted({ attempts: 4 })],
+  ['the task is disabled', { enabled: false }, interrupted()],
+  ['it was a manual run', {}, interrupted({ trigger: 'manual' })]
+]) test(`watch removes itself and runs nothing when ${name}`, async t => {
+  const s = sandbox(t);
+  s.store.writeTasks([s.task(task)]);
+  s.store.writeState('task-0001', state);
+  assert.equal(await runTask('task-0001', { ...watched(s), watch: true }), 0);
+  assert.deepEqual([names(s), s.calls()], [['unwatch'], []]);
+});
+
+test('watch never starts beside an agent it cannot end', async t => {
+  const s = sandbox(t);
+  s.store.writeTasks([s.task()]);
+  const other = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { windowsHide: true });
+  t.after(() => other.kill());
+  s.store.writeState('task-0001', interrupted({ agent: { pid: other.pid } }));
+  assert.equal(await runTask('task-0001', { ...watched(s), watch: true }), 0);
+  assert.deepEqual([s.scheduled, s.calls()], [[], []]);
+  assert.equal(s.store.readState('task-0001', { held: true }).attempts, 1);
 });

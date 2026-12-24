@@ -48,6 +48,8 @@ Flow: Task Scheduler -> `wscript //B run-claude-<id>.vbs` (hidden, returns the e
 - Locks are named pipes (`acquireLock`), so they vanish with their process. A run holds its task lock from start to finish; the server takes the same lock before it changes, resets or deletes a task.
 - `done` becomes true only after a successful scheduled run. Manual test runs change neither `done` nor the retry branch, and never write to the task's fixed branch: they start a new branch from it.
 - Retry tasks are separate scheduled tasks named `<task>-retry<attempt>`. One is booked before the run starts, in case the computer shuts down. Its date is kept in `safetyRetryAt` and shown only if the run is interrupted.
+- `<task>-retry-watch` starts the runner every 10 minutes while a run lasts (`--watch`). It acts only with the task lock free and the run interrupted, and then continues it. It is booked only by a VBS that sets `CLAUDE_SCHEDULER_WATCH`.
+- A start that does nothing writes no state, so the VBS leaves the exit record of the run before it.
 - An interrupted run is added to the history by `readState`. Pass `held: true` when you hold the task lock.
 - What is known about a run that just ended: `state/<id>.alive` (signs of life) and `state/<id>.exit` (exit code, written by the VBS, which outlives the runner). Each names its run; never read one for another. The page names no cause beyond them.
 - A run with `usageLimit` has no step limit and may take 290 minutes. Reaching the limit, or that time, is a success with a warning: never book a retry for it.

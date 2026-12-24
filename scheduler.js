@@ -1,6 +1,6 @@
 'use strict';
 const { execFile } = require('child_process');
-const { renderPowerShellTaskScript, renderRetryScript, psScript, psSingleQuoted, TASK_PREFIX, LEGACY_TASK_NAME } = require('./lib');
+const { renderPowerShellTaskScript, renderRetryScript, renderWatchScript, WATCH_MINUTES, psScript, psSingleQuoted, TASK_PREFIX, LEGACY_TASK_NAME } = require('./lib');
 
 function runPowerShell(script) {
   const encoded = Buffer.from(script, 'utf16le').toString('base64');
@@ -32,6 +32,9 @@ function createScheduler({ vbsPath, run = runPowerShell }) {
     disable: task => run(psScript([`$null = Disable-ScheduledTask -TaskName ${psSingleQuoted(task.taskSchedulerName)}`])),
     registerRetry: (task, attempt, at) => run(renderRetryScript(task, vbsPath(task.id), attempt, at)),
     unregisterRetry: (task, attempt) => removeMatching(`$_.TaskName -eq ${psSingleQuoted(`${task.taskSchedulerName}-retry${attempt}`)}`),
+    // Its name is one of a retry, so whatever removes the retries removes it too.
+    registerWatch: task => run(renderWatchScript(task, vbsPath(task.id), new Date(Date.now() + WATCH_MINUTES * 60000))),
+    unregisterWatch: task => removeMatching(`$_.TaskName -eq ${psSingleQuoted(`${task.taskSchedulerName}-retry-watch`)}`),
     remove: name => removeMatching(`$_.TaskName -eq ${psSingleQuoted(name)}`),
     // What Windows really has booked for this app or its older version.
     list: async () => JSON.parse(await run(psScript([

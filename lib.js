@@ -345,12 +345,13 @@ function branchError(branch) {
 const vbsString = value => `"${String(value).replace(/"/g, '""')}"`;
 
 // Runs hidden and hands the runner's exit code back to Task Scheduler. It outlives a runner that is
-// ended from outside, so it also writes that code down, with the start it belongs to.
+// ended from outside, so it also writes that code down, with the start it belongs to. Only a start that
+// became a run does: one that did nothing must leave the record of an interrupted run alone.
 function renderRunClaudeVbs({ nodePath, runnerPath, taskId, dataDir }) {
   // shell.Run expands %NAME%, so paths travel in variables: their own percent signs stay as they are.
   return [
     'Option Explicit',
-    'Dim shell, env, command, rc, launch, record',
+    'Dim shell, env, command, rc, launch, files, seen, record',
     'Set shell = CreateObject("WScript.Shell")',
     'Set env = shell.Environment("PROCESS")',
     `env("CLAUDE_SCHEDULER_NODE") = ${vbsString(nodePath)}`,
@@ -360,15 +361,22 @@ function renderRunClaudeVbs({ nodePath, runnerPath, taskId, dataDir }) {
     'Randomize',
     'launch = CStr(CDbl(Now)) & "-" & CStr(Int(Rnd * 1000000000))',
     'env("CLAUDE_SCHEDULER_LAUNCH") = launch',
-    'If WScript.Arguments.Count > 0 Then command = command & " --retry"',
+    // Without this the runner books no watch: an older VBS would start it as a retry.
+    'env("CLAUDE_SCHEDULER_WATCH") = "1"',
+    'If WScript.Arguments.Count > 0 Then command = command & " --" & WScript.Arguments(0)',
     'rc = 1',
     'On Error Resume Next',
     'rc = shell.Run(command, 0, True)',
     'If Err.Number <> 0 Then rc = 1',
-    `Set record = CreateObject("Scripting.FileSystemObject").CreateTextFile(${vbsString(path.join(dataDir, 'state', `${taskId}.exit`))}, True)`,
-    'record.WriteLine launch',
-    'record.WriteLine rc',
-    'record.Close',
+    'Set files = CreateObject("Scripting.FileSystemObject")',
+    'seen = ""',
+    `seen = files.OpenTextFile(${vbsString(path.join(dataDir, 'state', `${taskId}.json`))}).ReadAll`,
+    'If InStr(seen, Chr(34) & launch & Chr(34)) > 0 Then',
+    `  Set record = files.CreateTextFile(${vbsString(path.join(dataDir, 'state', `${taskId}.exit`))}, True)`,
+    '  record.WriteLine launch',
+    '  record.WriteLine rc',
+    '  record.Close',
+    'End If',
     'WScript.Quit rc'
   ].join('\r\n');
 }
@@ -435,6 +443,22 @@ function renderRetryScript(task, vbsPath, attempt, at) {
   ]);
 }
 
+const WATCH_MINUTES = 10;
+
+// Looks, every few minutes while a run lasts, for a run that stopped without ending. It does not wake the
+// computer: a run in progress keeps it awake, and after a shutdown the next look is soon enough.
+function renderWatchScript(task, vbsPath, from) {
+  const stamp = localStamp(from);
+  return psScript([
+    actionLine(vbsPath, ' watch'),
+    `$trigger = New-ScheduledTaskTrigger -Once -At '${stamp}' -RepetitionInterval (New-TimeSpan -Minutes ${WATCH_MINUTES}) -RepetitionDuration (New-TimeSpan -Days 7)`,
+    `$trigger.StartBoundary = '${stamp}'`,
+    `$trigger.EndBoundary = '${localStamp(new Date(from.getTime() + 7 * 86400000))}'`,
+    `$settings = ${SETTINGS.replace(' -WakeToRun', '')} -DeleteExpiredTaskAfter (New-TimeSpan -Days 1)`,
+    `$null = Register-ScheduledTask -TaskName ${psSingleQuoted(`${task.taskSchedulerName}-retry-watch`)} -Action $action -Trigger $trigger -Settings $settings -RunLevel Limited -Force`
+  ]);
+}
+
 const AUTH_FAILURE = /failed to authenticate|not logged in|please run \/login|401 (oauth|unauthorized)|oauth (access )?token (has expired|is invalid)/i;
 const QUOTA_FAILURE = /(hit|reached|exceeded) (your|the) [\w -]*limit|usage limit reached|rate.?limit(ed| exceeded)|quota exceeded/i;
 const NETWORK_FAILURE = /unable to connect|connectionrefused|ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|network error/i;
@@ -471,6 +495,6 @@ function retryDelayMinutes(attempt) {
 module.exports = {
   TASK_PREFIX, LEGACY_TASK_NAME, SCHEDULER_LIMIT_HOURS, DEFAULT_PROMPT, WEEK_DAYS, TOOLS, SESSION_TOOLS, UUID, PROTECTED_BRANCHES,
   validateTaskInput, projectDirError, branchError, parseRunDate, buildToolArgs, buildInput, agentEnv, withoutRepository,
-  renderRunClaudeVbs, encodeVbs, renderPowerShellTaskScript, renderRetryScript, psScript, psSingleQuoted,
+  renderRunClaudeVbs, encodeVbs, renderPowerShellTaskScript, renderRetryScript, renderWatchScript, WATCH_MINUTES, psScript, psSingleQuoted,
   classifyResult, retryDelayMinutes, cut
 };

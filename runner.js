@@ -112,13 +112,14 @@ async function postpone(task, store, scheduler, startedAt, reason) {
 }
 
 async function runTask(id, options) {
-  const { store, scheduler, manual = false, lockWaitMs = LOCK_WAIT_MS, lockPollMs } = options;
+  const { store, scheduler, manual = false, watch = false, lockWaitMs = LOCK_WAIT_MS, lockPollMs } = options;
   const launchedAt = new Date();
   const task = store.readTasks().find(item => item.id === id);
   if (!task) return 2;
   // A test run may be in progress: a scheduled run waits for it, so that its turn is not lost.
-  const release = await acquireLock(store.taskKey(id), { waitMs: manual ? 0 : lockWaitMs, pollMs: lockPollMs });
+  const release = await acquireLock(store.taskKey(id), { waitMs: manual || watch ? 0 : lockWaitMs, pollMs: lockPollMs });
   if (!release) {
+    if (watch) return 0; // the run is alive
     if (!manual) await postpone(task, store, scheduler, launchedAt, 'Another run of this task did not finish in time.');
     return 3;
   }
@@ -133,9 +134,17 @@ async function runTask(id, options) {
 // A task that does not repeat has a daily or weekly entry that would go on for ever.
 const isOver = task => !task.repeat && task.days.length > 0;
 
+// What a watch finds when no process holds the task: the run it looks after ended without saying so, and
+// another attempt may start. "wait" when something of that run may still be working.
+async function watched(task, previous) {
+  const open = previous.status === 'interrupted' && previous.trigger !== 'manual' && isPending({ ...task, done: previous.done });
+  if (!open || retryDelayMinutes(previous.attempts) === null) return 'over';
+  return previous.agent && await endLeftover(previous.agent) ? 'wait' : 'continue';
+}
+
 async function runLocked(id, options, launchedAt, atEnd) {
   const {
-    store, scheduler, env = process.env, manual = false, retry = false, keepAwake: stayAwake = true,
+    store, scheduler, env = process.env, manual = false, watch = false, retry = watch, keepAwake: stayAwake = true,
     startAwake = () => {}, timeoutMs, tickMs, aliveMs = ALIVE_MS, lockWaitMs = LOCK_WAIT_MS, lockPollMs, saveLimitMs = SAVE_LIMIT_MS
   } = options;
   // Everything may have changed while waiting for the lock.
@@ -145,8 +154,13 @@ async function runLocked(id, options, launchedAt, atEnd) {
   let previous;
   try { previous = store.readState(id, { held: true }); } catch (e) {
     // Starting without the history would overwrite it.
-    if (!manual) await postpone(task, store, scheduler, launchedAt, e.message);
+    if (!manual && !watch) await postpone(task, store, scheduler, launchedAt, e.message);
     return 3;
+  }
+  if (watch) {
+    const found = await watched(task, previous);
+    if (found === 'over') await scheduler.unregisterWatch(task).catch(() => { /* the next look tries again */ });
+    if (found !== 'continue') return 0;
   }
   if (!manual) {
     if (!isPending({ ...task, done: previous.done }) || (retry && previous.done)) {
@@ -203,6 +217,7 @@ async function runLocked(id, options, launchedAt, atEnd) {
 
   const delay = manual ? null : retryDelayMinutes(attempts);
   let safetyRetry = false;
+  let watching = false;
   if (delay !== null) {
     // If the computer shuts down mid-run nobody else would notice, so book a retry before starting.
     const fallback = new Date(Date.now() + SCHEDULER_LIMIT_HOURS * 60 * MINUTE);
@@ -211,6 +226,13 @@ async function runLocked(id, options, launchedAt, atEnd) {
       save({ safetyRetryAt: fallback.toISOString() });
       wake();
     }
+    // The retry above is hours away. The watch continues a run that stops within minutes. A run that a watch
+    // started has it already, and Windows is running it now.
+    if (!watch && env.CLAUDE_SCHEDULER_WATCH) watching = await background('Booking the watch', () => scheduler.registerWatch(task));
+  }
+  // This attempt replaces the retry booked for the interrupted one, once it has its own or needs none.
+  if (watch && (safetyRetry || delay === null)) {
+    await background('Removing the earlier safety retry', () => scheduler.unregisterRetry(task, previous.attempts));
   }
 
   // What the history keeps about this run, besides its result.
@@ -347,6 +369,7 @@ async function runLocked(id, options, launchedAt, atEnd) {
   if (!result) {
     log.line('The task was disabled while it waited. Nothing was run.');
     if (safetyRetry) await background('Removing the safety retry', () => scheduler.unregisterRetry(task, attempts));
+    if (watching) await background('Removing the watch', () => scheduler.unregisterWatch(task));
     store.writeState(id, { ...previous, nextRetryAt: null, safetyRetryAt: null });
     return 0;
   }
@@ -401,6 +424,7 @@ async function runLocked(id, options, launchedAt, atEnd) {
       wake();
     }
   } else if (safetyRetry) await background('Removing the safety retry', () => scheduler.unregisterRetry(task, attempts));
+  if (watching) await background('Removing the watch', () => scheduler.unregisterWatch(task));
   if (active && result.ok && !manual && isOver(latest)) {
     // Nothing left to do: do not wake the computer again for this task.
     await background('Disabling the finished schedule', () => scheduler.disable(task));
@@ -419,7 +443,7 @@ async function main(argv) {
   const data = argv.indexOf('--data');
   const store = createStore(data === -1 ? __dirname : path.resolve(argv[data + 1]));
   const scheduler = createScheduler({ vbsPath: store.vbsPath });
-  return runTask(id, { store, scheduler, startAwake: () => startAwake(store), manual: argv.includes('--manual'), retry: argv.includes('--retry') });
+  return runTask(id, { store, scheduler, startAwake: () => startAwake(store), manual: argv.includes('--manual'), watch: argv.includes('--watch'), retry: argv.includes('--retry') || argv.includes('--watch') });
 }
 
 if (require.main === module) {

@@ -65,7 +65,7 @@ test('the claude list uses names that always mean the newest model', () => {
 test('renderRunClaudeVbs: returns the runner exit code and forwards the retry flag', () => {
   const vbs = lib.renderRunClaudeVbs({ nodePath: 'C:\\node\\node.exe', runnerPath: 'C:\\João\\runner.js', taskId: 'abc', dataDir: 'C:\\João' });
   assert.match(vbs, /WScript\.Quit rc/);
-  assert.match(vbs, /--retry/);
+  assert.match(vbs, /" --" & WScript\.Arguments\(0\)/);
   assert.ok(vbs.includes('C:\\João\\runner.js'));
 });
 
@@ -93,6 +93,17 @@ test('renderPowerShellTaskScript: escapes quotes and stops on the first error', 
   const ps = lib.renderPowerShellTaskScript(validTask(), "C:\\it's\\x.vbs");
   assert.ok(ps.includes("'C:\\it''s\\x.vbs'"));
   assert.ok(ps.includes("$ErrorActionPreference = 'Stop'"));
+});
+
+test('renderWatchScript: looks every ten minutes for a week, without waking the computer', () => {
+  const ps = lib.renderWatchScript(validTask({ taskSchedulerName: 'Claude-Auto-1' }), 'C:\\x.vbs', new Date(2026, 11, 22, 13, 5));
+  assert.match(ps, /-TaskName 'Claude-Auto-1-retry-watch'/);
+  assert.match(ps, /'"' \+ ' watch'|" watch'/);
+  assert.match(ps, /-RepetitionInterval \(New-TimeSpan -Minutes 10\) -RepetitionDuration \(New-TimeSpan -Days 7\)/);
+  assert.match(ps, /StartBoundary = '2026-12-22T13:05:00'/);
+  assert.match(ps, /EndBoundary = '2026-12-29T13:05:00'/);
+  assert.match(ps, /-MultipleInstances IgnoreNew/);
+  assert.doesNotMatch(ps, /-WakeToRun/);
 });
 
 test('renderRetryScript: registers a separate one-time task that expires', () => {
@@ -303,17 +314,25 @@ test('the VBS records the exit code of the runner and which start it was', t => 
   t.after(() => fs.rmSync(data, { recursive: true, force: true }));
   fs.mkdirSync(path.join(data, 'state'));
   const runnerPath = path.join(data, 'runner.js');
-  fs.writeFileSync(runnerPath, "require('fs').appendFileSync(__dirname + '/launches.txt', process.env.CLAUDE_SCHEDULER_LAUNCH + '\\n'); process.exit(7);");
+  // The fake runner saves its start in the state, as a run does, unless there is a file that says not to.
+  fs.writeFileSync(runnerPath, `const fs = require('fs'), launch = process.env.CLAUDE_SCHEDULER_LAUNCH;
+    fs.appendFileSync(__dirname + '/launches.txt', launch + ' ' + process.env.CLAUDE_SCHEDULER_WATCH + ' ' + process.argv.slice(5).join() + '\\n');
+    if (!fs.existsSync(__dirname + '/idle')) fs.writeFileSync(__dirname + '/state/id-1.json', JSON.stringify({ launch }, null, 2));
+    process.exit(7);`);
   const vbs = path.join(data, 'x.vbs');
   fs.writeFileSync(vbs, lib.encodeVbs(lib.renderRunClaudeVbs({ nodePath: process.execPath, runnerPath, taskId: 'id-1', dataDir: data })));
-  const start = () => {
-    assert.equal(spawnSync('wscript.exe', ['//B', '//Nologo', vbs], { timeout: 20000 }).status, 7);
+  const start = (...args) => {
+    assert.equal(spawnSync('wscript.exe', ['//B', '//Nologo', vbs, ...args], { timeout: 20000 }).status, 7);
     return fs.readFileSync(path.join(data, 'state', 'id-1.exit'), 'utf8').trim().split(/\r?\n/);
   };
   const [first, second] = [start(), start()];
-  const launches = fs.readFileSync(path.join(data, 'launches.txt'), 'utf8').trim().split('\n');
-  assert.deepEqual([first, second], launches.map(launch => [launch, '7']));
-  assert.notEqual(launches[0], launches[1]);
+  // A start that does nothing, such as a watch while the run is alive, keeps the record of the run.
+  fs.writeFileSync(path.join(data, 'idle'), '');
+  assert.deepEqual(start('watch'), second);
+  const said = fs.readFileSync(path.join(data, 'launches.txt'), 'utf8').trim().split('\n').map(line => line.split(' '));
+  assert.deepEqual([first, second], said.slice(0, 2).map(([launch]) => [launch, '7']));
+  assert.notEqual(said[0][0], said[1][0]);
+  assert.deepEqual(said.map(line => line.slice(1)), [['1', ''], ['1', ''], ['1', '--watch']]);
 });
 
 test('scheduler.list: local times become ISO, and a task that never ran has no last run', async () => {
