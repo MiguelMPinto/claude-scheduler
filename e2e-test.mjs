@@ -57,7 +57,7 @@ git('commit', '-q', '--allow-empty', '-m', 'init');
 
 const server = spawn(process.execPath, ['app.js'], {
   cwd: appDir, windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'],
-  env: { ...process.env, CLAUDE_SCHEDULER_PORT: String(port), CLAUDE_SCHEDULER_DATA: data }
+  env: { ...process.env, CLAUDE_SCHEDULER_PORT: String(port), CLAUDE_SCHEDULER_DATA: data, CLAUDE_SCHEDULER_STARTUP: data }
 });
 const created = [];
 let token;

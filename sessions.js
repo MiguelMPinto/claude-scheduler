@@ -254,7 +254,7 @@ async function recentCommits(dir) {
 }
 
 function earlierRuns(store, task) {
-  const lines = projectRuns(store, task.projectDir).slice(0, 5).map(run => {
+  const lines = projectRuns(store, task.projectDir).filter(run => !run.notRun).slice(0, 5).map(run => {
     const result = run.interrupted ? 'interrupted' : run.ok ? 'succeeded' : 'failed';
     const parts = [
       `${dateKey(new Date(run.startedAt))} ${run.tool || 'unknown tool'}`, result,

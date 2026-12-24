@@ -65,7 +65,7 @@ test('the claude list uses names that always mean the newest model', () => {
 test('renderRunClaudeVbs: returns the runner exit code and forwards the retry flag', () => {
   const vbs = lib.renderRunClaudeVbs({ nodePath: 'C:\\node\\node.exe', runnerPath: 'C:\\João\\runner.js', taskId: 'abc', dataDir: 'C:\\João' });
   assert.match(vbs, /WScript\.Quit rc/);
-  assert.match(vbs, /--retry/);
+  assert.match(vbs, /" --" & WScript\.Arguments\(0\)/);
   assert.ok(vbs.includes('C:\\João\\runner.js'));
 });
 
@@ -93,6 +93,17 @@ test('renderPowerShellTaskScript: escapes quotes and stops on the first error', 
   const ps = lib.renderPowerShellTaskScript(validTask(), "C:\\it's\\x.vbs");
   assert.ok(ps.includes("'C:\\it''s\\x.vbs'"));
   assert.ok(ps.includes("$ErrorActionPreference = 'Stop'"));
+});
+
+test('renderWatchScript: looks every ten minutes for a week, without waking the computer', () => {
+  const ps = lib.renderWatchScript(validTask({ taskSchedulerName: 'Claude-Auto-1' }), 'C:\\x.vbs', new Date(2026, 11, 22, 13, 5));
+  assert.match(ps, /-TaskName 'Claude-Auto-1-retry-watch'/);
+  assert.match(ps, /'"' \+ ' watch'|" watch'/);
+  assert.match(ps, /-RepetitionInterval \(New-TimeSpan -Minutes 10\) -RepetitionDuration \(New-TimeSpan -Days 7\)/);
+  assert.match(ps, /StartBoundary = '2026-12-22T13:05:00'/);
+  assert.match(ps, /EndBoundary = '2026-12-29T13:05:00'/);
+  assert.match(ps, /-MultipleInstances IgnoreNew/);
+  assert.doesNotMatch(ps, /-WakeToRun/);
 });
 
 test('renderRetryScript: registers a separate one-time task that expires', () => {
@@ -297,6 +308,33 @@ test('the VBS runs paths with percent signs and accents and returns the exit cod
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(data, 'args.json'), 'utf8')), ['id-1', '--data', data, '--retry']);
 });
 
+test('the VBS records the exit code of the runner and which start it was', t => {
+  const fs = require('fs'), path = require('path'), { spawnSync } = require('child_process');
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), 'vbs-João-'));
+  t.after(() => fs.rmSync(data, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(data, 'state'));
+  const runnerPath = path.join(data, 'runner.js');
+  // The fake runner saves its start in the state, as a run does, unless there is a file that says not to.
+  fs.writeFileSync(runnerPath, `const fs = require('fs'), launch = process.env.CLAUDE_SCHEDULER_LAUNCH;
+    fs.appendFileSync(__dirname + '/launches.txt', launch + ' ' + process.env.CLAUDE_SCHEDULER_WATCH + ' ' + process.argv.slice(5).join() + '\\n');
+    if (!fs.existsSync(__dirname + '/idle')) fs.writeFileSync(__dirname + '/state/id-1.json', JSON.stringify({ launch }, null, 2));
+    process.exit(7);`);
+  const vbs = path.join(data, 'x.vbs');
+  fs.writeFileSync(vbs, lib.encodeVbs(lib.renderRunClaudeVbs({ nodePath: process.execPath, runnerPath, taskId: 'id-1', dataDir: data })));
+  const start = (...args) => {
+    assert.equal(spawnSync('wscript.exe', ['//B', '//Nologo', vbs, ...args], { timeout: 20000 }).status, 7);
+    return fs.readFileSync(path.join(data, 'state', 'id-1.exit'), 'utf8').trim().split(/\r?\n/);
+  };
+  const [first, second] = [start(), start()];
+  // A start that does nothing, such as a watch while the run is alive, keeps the record of the run.
+  fs.writeFileSync(path.join(data, 'idle'), '');
+  assert.deepEqual(start('watch'), second);
+  const said = fs.readFileSync(path.join(data, 'launches.txt'), 'utf8').trim().split('\n').map(line => line.split(' '));
+  assert.deepEqual([first, second], said.slice(0, 2).map(([launch]) => [launch, '7']));
+  assert.notEqual(said[0][0], said[1][0]);
+  assert.deepEqual(said.map(line => line.slice(1)), [['1', ''], ['1', ''], ['1', '--watch']]);
+});
+
 test('scheduler.list: local times become ISO, and a task that never ran has no last run', async () => {
   const { createScheduler } = require('../scheduler');
   let script;
@@ -317,4 +355,11 @@ test('scheduler.list: local times become ISO, and a task that never ran has no l
 test('psSingleQuoted: PowerShell also ends a string at a curly quote', () => {
   assert.equal(lib.psSingleQuoted("a'b"), "'a''b'");
   for (const quote of ['\u2018', '\u2019', '\u201a', '\u201b']) assert.equal(lib.psSingleQuoted(`a${quote}b`), `'a${quote}${quote}b'`);
+});
+
+test('a limit message of the CLI beats the error about stopping early, words inside a line do not', () => {
+  const error = 'The CLI stopped before it finished.';
+  const kind = output => lib.classifyResult({ tool: 'claude', code: 1, output, error }).kind;
+  assert.equal(kind("You've hit your session limit · resets 5pm\n"), 'quota');
+  assert.equal(kind('Added a page about what happens when you hit your usage limit reached screen\n'), 'error');
 });

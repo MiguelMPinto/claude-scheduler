@@ -44,3 +44,36 @@ test('lastOccurrence: finds the run that should have started', () => {
   assert.equal(fmt([{ at: S.lastOccurrence(T({ days: ['fri'] }), NOW) }])[0], '2026-12-18 05:00');
   assert.equal(S.lastOccurrence(T({ days: [], runDate: '2026-12-23' }), NOW), null);
 });
+
+// ---- keeping the computer awake
+
+const AT = (day, h, m = 0) => new Date(2026, 11, day, h, m);
+const awake = (changes, state, now) => S.mustHold([T({ stayAwake: true, triggerTime: '05:00', ...changes })], { 1: state || {} }, now);
+
+test('mustHold only within 12 hours', () => {
+  assert.equal(awake({}, {}, AT(21, 16)), false); // 13 hours before
+  assert.equal(awake({}, {}, AT(21, 18)), true);
+  // A weekly or a later one-time task is waited for, without holding yet.
+  const later = T({ stayAwake: true, days: [], runDate: '2027-02-01' });
+  assert.equal(S.mustHold([later], {}, NOW), false);
+  assert.equal(S.awaitedStarts([later], {}, NOW).length, 1);
+});
+
+test('mustHold holds until ten minutes after the start', () => {
+  const once = { days: [], runDate: '2026-12-22' };
+  assert.equal(awake(once, {}, AT(22, 5, 9)), true);
+  assert.equal(awake(once, {}, AT(22, 5, 11)), false);
+  assert.deepEqual(S.awaitedStarts([T({ ...once, stayAwake: true })], {}, AT(22, 5, 11)), []);
+});
+
+test('mustHold ignores disabled, finished and unchecked tasks, and counts booked retries', () => {
+  const soon = AT(22, 3);
+  assert.equal(awake({}, {}, soon), true);
+  assert.equal(awake({ enabled: false }, {}, soon), false);
+  assert.equal(awake({ stayAwake: undefined }, {}, soon), false);
+  assert.equal(awake({}, { done: true }, soon), false);
+  assert.equal(awake({ repeat: true }, { done: true }, soon), true);
+  for (const field of ['nextRetryAt', 'safetyRetryAt']) {
+    assert.equal(awake({ days: [], runDate: '2026-12-21' }, { [field]: AT(22, 13).toISOString() }, NOW), true, field);
+  }
+});

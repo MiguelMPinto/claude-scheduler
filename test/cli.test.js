@@ -122,6 +122,32 @@ test('runCli: a CLI that finished just before the limit did not exceed it', asyn
   assert.deepEqual(await cli(LEAVES_ONE, { timeoutMs: 1500 }), { code: 0, timedOut: false });
 });
 
+test('runCli: stopping ends a process whose chain of parents is broken', async t => {
+  const f = folder(t);
+  const pidFile = path.join(f.root, 'pid');
+  const sleeper = path.join(f.root, 'sleeper.js');
+  fs.writeFileSync(sleeper, `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 60000);`);
+  const posix = file => file.replaceAll('\\', '/');
+  // Git Bash ends right away, so taskkill cannot get from the CLI to what it left in the background.
+  const alias = `alias.leave=!"${posix(process.execPath)}" "${posix(sleeper)}" >/dev/null 2>&1 &`;
+  const script = `require('child_process').execFileSync('git', ['-c', ${JSON.stringify(alias)}, 'leave']); setTimeout(() => {}, 60000);`;
+  const written = () => { try { return Number(fs.readFileSync(pidFile, 'utf8')); } catch { return 0; } };
+  let pid = 0;
+  // Never with 0, which is this process.
+  const alive = () => { try { return pid > 0 && process.kill(pid, 0); } catch { return false; } };
+  t.after(() => { if (alive()) process.kill(pid); });
+  const run = await cli(script, { timeoutMs: 60000, shouldStop: () => Boolean(pid = written()) });
+  assert.deepEqual([run.stopped, run.left], [true, undefined]);
+  assert.equal(alive(), false);
+});
+
+test('runCli: a stop says what of the run it could not end, or could not look for', async () => {
+  const sleeps = 'setTimeout(() => {}, 60000)';
+  // A number that no process has.
+  assert.deepEqual((await cli(sleeps, { timeoutMs: 100, markedProcesses: async () => ['999999996'] })).left, ['999999996']);
+  assert.deepEqual((await cli(sleeps, { timeoutMs: 100, markedProcesses: async () => null })).left, []);
+});
+
 test('runCli: setting the clock back gives no extra time', async t => {
   const real = Date.now;
   t.mock.method(Date, 'now', () => real() - 3600000);
@@ -142,4 +168,17 @@ test('findTool: after one that hangs the others are tried together, and a good o
   // One after another, the last would start two time limits after the second.
   const [b, d] = ['b', 'd'].map(name => fs.statSync(started(name)).mtimeMs);
   assert.ok(Math.abs(d - b) < 8000, `${d - b} ms`);
+});
+
+test('keepAwake acOnly releases on battery', () => {
+  const { awakeScript } = require('../cli');
+  const script = awakeScript({ pid: 123, acOnly: true });
+  assert.match(script, /Get-Process -Id 123 /);
+  assert.match(script, /PowerLineStatus -eq 'Offline'/);
+  assert.match(script, /WriteLine/); // says when the power changes
+  assert.match(script, /0x80000000/);
+  assert.match(script, /0x80000001/);
+  // During a run it is asked for on battery too.
+  assert.doesNotMatch(awakeScript({ pid: 123 }), /PowerLineStatus/);
+  assert.doesNotMatch(script + awakeScript({ pid: 123 }), /powercfg/);
 });

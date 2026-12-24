@@ -6,11 +6,12 @@ const { spawn } = require('child_process');
 const { randomBytes, randomUUID } = require('crypto');
 const lib = require('./lib');
 const { dateKey, isPending } = require('./schedule');
-const { createStore, acquireLock } = require('./store');
+const { createStore, acquireLock, removeFile } = require('./store');
 const { createScheduler } = require('./scheduler');
 const { inspectRepo } = require('./git');
 const cli = require('./cli');
 const defaultFolders = require('./folders');
+const { startAwake, startupFolder, awakeStatus } = require('./awake');
 const defaultGithub = require('./github');
 const defaultSessions = require('./sessions');
 
@@ -28,11 +29,11 @@ const CHECKS_TTL = { pending: 30 * SECOND, unknown: 60 * SECOND };
 const CHECKS_DEFAULT_TTL = 600 * SECOND;
 const PUBLISH_BLOCKS = ['unpushed-commits', 'task-name', 'secrets', 'workflows']; // what the user can confirm
 const INTERRUPTED = { status: 'failed', reason: 'interrupted', message: 'Sending to GitHub was interrupted.' };
-const LIGHT_RUN = ['startedAt', 'finishedAt', 'ok', 'interrupted', 'trigger', 'branch'];
+const LIGHT_RUN = ['startedAt', 'finishedAt', 'ok', 'interrupted', 'notRun', 'trigger', 'branch'];
 
 const INPUT_TYPES = {
   string: ['name', 'projectDir', 'triggerTime', 'tool', 'model', 'effort', 'permissions', 'isolation', 'branch', 'prompt', 'runDate'],
-  boolean: ['repeat', 'enabled']
+  boolean: ['repeat', 'enabled', 'stayAwake']
 };
 
 // Converting them would save something the caller did not mean: "false" would become true.
@@ -75,6 +76,8 @@ function normalizeTaskInput(body, existing, now) {
     context: pick('context', !existing),
     session: session && { tool: session.tool, id: session.id },
     github: isolation === 'none' ? false : pick('github', !existing),
+    // Off unless it was chosen: it keeps the computer from sleeping.
+    stayAwake: pick('stayAwake', false),
     enabled: Boolean(pick('enabled', true)),
     lastDeployed: existing?.lastDeployed || null,
     // Counts the changes, so that a form that shows an older version cannot overwrite a newer one.
@@ -224,7 +227,7 @@ async function applyTask(deps, task, existing, { newWork, bookOnly, send }) {
     } catch { /* then it could not be changed either */ }
     if (!existing) {
       await scheduler.unregister(task).catch(() => {});
-      fs.rmSync(store.vbsPath(task.id), { force: true });
+      removeFile(store.vbsPath(task.id));
     } else if (!keepAsIs) {
       await syncSchedule(deps, existing, state.done, now).catch(() => {});
       await restoreRetry(deps, existing, state, now).catch(() => {});
@@ -361,9 +364,11 @@ function needToken(token) {
 
 function createApp({
   store, scheduler, startRunner, ready, token = randomBytes(24).toString('hex'), now = () => new Date(),
-  tools = cli, github = defaultGithub, sessions = defaultSessions, folders = defaultFolders
+  tools = cli, github = defaultGithub, sessions = defaultSessions, folders = defaultFolders, startAwake = () => {}
 }) {
   const deps = { store, scheduler, now, tools, sessions };
+  // The task is saved whether or not the computer can be kept awake for it.
+  const wake = () => { try { startAwake(); } catch (e) { console.error(`Cannot keep the computer awake: ${e.message}`); } };
   const { env } = process;
   const app = express();
   app.use(onlyThisPage(token));
@@ -410,6 +415,7 @@ function createApp({
     const sse = beginSse(res);
     try {
       const task = await change(() => saveTask(deps, req.body || {}, find(req), sse.send));
+      wake();
       sse.send(`Task "${task.name}" saved.`, 'success');
       sse.end(task);
     } catch (e) {
@@ -462,13 +468,16 @@ function createApp({
   app.post('/api/tasks', save(() => null));
   app.put('/api/tasks/:id', save(req => findTask(req.params.id)));
 
+  app.get('/api/awake', json(() => ({ state: awakeStatus(store) })));
+
   app.delete('/api/tasks/:id', json(req => change(async () => {
     const task = findTask(req.params.id);
     return withTaskLock(store, task.id, async () => {
       await scheduler.unregister(task);
       store.writeTasks(store.readTasks().filter(item => item.id !== task.id));
-      fs.rmSync(store.vbsPath(task.id), { force: true });
+      removeFile(store.vbsPath(task.id));
       store.deleteState(task.id);
+      wake();
       return { ok: true };
     });
   })));
@@ -503,6 +512,7 @@ function createApp({
         }
       }
       store.writeState(task.id, { ...resetState(store.readState(task.id, { held: true })), nextRetryAt });
+      wake();
       return { ok: true, nextRetryAt };
     });
   })));
@@ -560,7 +570,7 @@ function createApp({
   }));
 
   // What Windows really has booked. An entry without a task is a leftover.
-  const RETRY = /-retry\d+$/;
+  const RETRY = /-retry(\d+|-watch)$/;
   const withTask = entries => {
     const ids = new Map(store.readTasks().map(task => [task.taskSchedulerName, task.id]));
     return entries.map(entry => ({ ...entry, taskId: ids.get(entry.name.replace(RETRY, '')) || null, retry: RETRY.test(entry.name) }));
@@ -573,7 +583,12 @@ function createApp({
       ttl: () => SCHEDULE_TTL,
       refresh: req.query.refresh === '1'
     });
-    return { entries: withTask(entries), readAt };
+    // The watch of a task is not a start of it: it is shown only while Windows runs a run through it, without
+    // the time of its next look.
+    const isWatch = ({ name, taskId }) => Boolean(taskId) && name.endsWith('-retry-watch');
+    const shown = withTask(entries).filter(entry => !isWatch(entry) || entry.state === 'Running')
+      .map(entry => (isWatch(entry) ? { ...entry, nextRun: null } : entry));
+    return { entries: shown, readAt };
   }));
   app.delete('/api/orphans/:name', json(req => change(async () => {
     const leftovers = withTask(await scheduler.list()).filter(({ taskId }) => !taskId);
@@ -650,7 +665,8 @@ async function main() {
   const alone = await acquireLock(path.join(store.dataDir, 'server'));
   let upgraded;
   const ready = new Promise(resolve => { upgraded = resolve; });
-  const app = createApp({ store, scheduler, startRunner: startRunnerProcess(store), ready });
+  const wake = () => startAwake(store, { startupDir: startupFolder(process.env) });
+  const app = createApp({ store, scheduler, startRunner: startRunnerProcess(store), ready, startAwake: wake });
   // Upgrade only after getting the port, so two servers never do it at the same time.
   const listener = app.listen(port, '127.0.0.1', () => {
     if (!alone) {
@@ -661,7 +677,10 @@ async function main() {
     migrateLegacy({ store, scheduler })
       .then(() => upgradeTasks({ store, scheduler }))
       .catch(e => console.error(`Upgrade failed: ${e.message}`))
-      .finally(upgraded);
+      .finally(() => {
+        upgraded();
+        try { wake(); } catch (e) { console.error(`Cannot keep the computer awake: ${e.message}`); }
+      });
   });
   listener.on('error', e => {
     const busy = e.code === 'EADDRINUSE';

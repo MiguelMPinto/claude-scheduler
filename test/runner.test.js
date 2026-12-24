@@ -5,8 +5,14 @@ const fs = require('fs');
 const path = require('path');
 const { spawn, execFileSync } = require('child_process');
 const { acquireLock } = require('../store');
+const { checkoutOf } = require('../git');
+const { SCHEDULER_LIMIT_HOURS } = require('../lib');
 const { sandbox } = require('./helpers/sandbox');
-const { runTask } = require('../runner');
+const { runTask, waitBudgetMs, RUN_TIMEOUT_MS, LONG_RUN_TIMEOUT_MS } = require('../runner');
+
+const usageLine = (hours, week) => JSON.stringify({
+  type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: { five_hour: { utilization: hours }, seven_day: { utilization: week } } }
+});
 
 describe('runner', { concurrency: 6 }, () => {
 test('runs the prompt once in an isolated branch and leaves main untouched', async t => {
@@ -281,6 +287,83 @@ test('a task disabled while it waits for the project does not run', async t => {
   assert.equal(s.store.readState('task-0001').status, 'pending');
 });
 
+test('waits plus the longest run fit the limit of the scheduler', () => {
+  for (const [task, run] of [[{}, RUN_TIMEOUT_MS], [{ usageLimit: 90 }, LONG_RUN_TIMEOUT_MS]]) {
+    assert.ok(waitBudgetMs(task) > 0 && waitBudgetMs(task) <= 4 * 3600000);
+    assert.ok(waitBudgetMs(task) + run + 35 * 60000 <= SCHEDULER_LIMIT_HOURS * 3600000);
+  }
+});
+
+const keepBusy = async (t, s) => t.after(await acquireLock(await checkoutOf(s.repo)));
+const busy = s => ({ ...s.options, lockWaitMs: 50, lockPollMs: 20 });
+const bookings = s => s.scheduled.map(([name, , attempt]) => [name, attempt]);
+
+test('a busy project postpones without using an attempt or failing', async t => {
+  const s = sandbox(t);
+  s.store.writeTasks([s.task()]);
+  s.store.writeState('task-0001', { status: 'succeeded', done: true, attempts: 1, branch: 'auto/old', base: 'abc' });
+  s.store.writeTasks([s.task({ repeat: true })]);
+  await keepBusy(t, s);
+  let saved;
+  const book = s.scheduler.registerRetry;
+  s.scheduler.registerRetry = async (...args) => {
+    if (args[1] === 0) saved = s.store.readState('task-0001').nextRetryAt;
+    return book(...args);
+  };
+  assert.equal(await runTask('task-0001', busy(s)), 0);
+  assert.equal(saved, null); // booked in Windows before its date is saved
+  const state = s.store.readState('task-0001');
+  assert.deepEqual([state.status, state.done, state.attempts, state.history.length, state.lastError ?? null], ['pending', false, 0, 0, null]);
+  assert.ok(!state.branch); // the next start is a new run, not more work on the old one
+  assert.match(state.warning, /busy/);
+  const wait = new Date(state.nextRetryAt) - Date.now();
+  assert.ok(wait > 14 * 60000 && wait <= 15 * 60000);
+  assert.deepEqual(bookings(s), [['retry', 1], ['retry', 0], ['unretry', 1]]);
+  assert.equal(s.calls().length, 0);
+});
+
+test('a later attempt postponed by a busy project keeps its number and its branch', async t => {
+  const s = sandbox(t);
+  s.store.writeTasks([s.task()]);
+  s.store.writeState('task-0001', { status: 'failed', done: false, attempts: 2, branch: 'auto/x', base: 'abc' });
+  await keepBusy(t, s);
+  assert.equal(await runTask('task-0001', { ...busy(s), retry: true }), 0);
+  const state = s.store.readState('task-0001');
+  assert.deepEqual([state.attempts, state.branch, state.base], [2, 'auto/x', 'abc']);
+  assert.deepEqual(bookings(s), [['retry', 3], ['retry', 2], ['unretry', 3]]);
+});
+
+test('the safety retry stays when a postponed start cannot be booked', async t => {
+  const s = sandbox(t);
+  s.store.writeTasks([s.task()]);
+  await keepBusy(t, s);
+  const book = s.scheduler.registerRetry;
+  s.scheduler.registerRetry = async (...args) => { if (args[1] === 0) throw new Error('no'); return book(...args); };
+  await runTask('task-0001', busy(s));
+  assert.ok(new Date(s.store.readState('task-0001').nextRetryAt) - Date.now() > 5 * 3600000);
+  assert.deepEqual(bookings(s), [['retry', 1]]);
+});
+
+test('a manual run on a busy project still fails with the reason', async t => {
+  const s = sandbox(t);
+  s.store.writeTasks([s.task()]);
+  await keepBusy(t, s);
+  assert.notEqual(await runTask('task-0001', { ...busy(s), manual: true }), 0);
+  assert.match(s.store.readState('task-0001').lastError, /busy/);
+  assert.deepEqual(s.scheduled, []);
+});
+
+test('the wait for the task and the wait for the project share one budget', async t => {
+  const s = sandbox(t);
+  s.store.writeTasks([s.task()]);
+  await keepBusy(t, s);
+  const release = await acquireLock(s.store.taskKey('task-0001'));
+  setTimeout(release, 4500);
+  const started = Date.now();
+  await runTask('task-0001', { ...s.options, lockWaitMs: 5000, lockPollMs: 20 });
+  assert.ok(Date.now() - started < 8000, `${Date.now() - started} ms`);
+});
+
 test('a scheduled run that never gets its turn is booked again', async t => {
   const s = sandbox(t);
   s.store.writeTasks([s.task()]);
@@ -503,7 +586,7 @@ test('a worktree that the agent deleted does not block the commits it made', asy
 test('names that differ only in case are named as the reason', async t => {
   const s = sandbox(t);
   const blob = text => { fs.writeFileSync(path.join(s.root, 'blob'), text); return s.git('hash-object', '-w', path.join(s.root, 'blob')); };
-  for (const [name, text] of [['Read.txt', 'one'], ['read.txt', 'two']]) s.git('-c', 'core.ignorecase=false', 'update-index', '--add', '--cacheinfo', `100644,${blob(text)},${name}`);
+  for (const [name, text] of [['Read.txt', 'one'], ['read.txt', 'another']]) s.git('-c', 'core.ignorecase=false', 'update-index', '--add', '--cacheinfo', `100644,${blob(text)},${name}`);
   s.git('commit', '-qm', 'case');
   s.store.writeTasks([s.task()]);
   await runTask('task-0001', s.options);
@@ -646,13 +729,9 @@ const REPORT = jsonl([
   { type: 'result', subtype: 'success', is_error: false, result: 'Tudo feito.', total_cost_usd: 0.04, usage: { input_tokens: 10, output_tokens: 20 } }
 ]);
 
-const usageLine = (hours, week) => JSON.stringify({
-  type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: { five_hour: { utilization: hours }, seven_day: { utilization: week } } }
-});
-
 for (const [name, hours, week] of [['5-hour', 0.91, 0.2], ['weekly', 0.1, 0.9]]) {
   test(`a run with a usage limit stops at it, keeps the work and does not try again: ${name}`, { timeout: 60000 }, async t => {
-    const s = sandbox(t, { cli: { write: 'new.txt', output: usageLine(hours, week), silent: true, sleep: 50000 } });
+    const s = sandbox(t, { cli: { write: 'new.txt', output: `${usageLine(0.5, 0.5)}\n${usageLine(hours, week)}`, silent: true, sleep: 50000 } });
     s.store.writeTasks([s.task({ usageLimit: 90 })]);
     assert.equal(await runTask('task-0001', { ...s.options, tickMs: 100 }), 0);
     const state = s.store.readState('task-0001');
@@ -873,6 +952,42 @@ test('a worktree that was only half created is completed before the agent starts
   assert.equal(s.git('diff', '--name-status', 'main', branch), 'A\tnew.txt');
 });
 
+// What a git command leaves when it is ended halfway.
+const lockIndex = s => {
+  const file = path.join(s.root, 'lock.js');
+  fs.writeFileSync(file, "const fs = require('fs'); fs.writeFileSync(require('child_process').execSync('git rev-parse --absolute-git-dir').toString().trim() + '/index.lock', ''); fs.writeFileSync(require('child_process').execSync('git rev-parse --absolute-git-dir').toString().trim() + '/HEAD.lock', '');");
+  return `"${process.execPath}" "${file}"`;
+};
+
+for (const repoName of ['repo', 'projeção']) test(`a stopped run commits despite the locks left in its worktree (${repoName})`, async t => {
+  const s = sandbox(t, { repoName });
+  s.setCli({ write: 'new.txt', script: lockIndex(s), sleep: 120000 });
+  s.store.writeTasks([s.task()]);
+  await runTask('task-0001', { ...s.options, timeoutMs: 8000, tickMs: 100 });
+  const state = s.store.readState('task-0001');
+  assert.equal(state.lastErrorKind, 'timeout');
+  assert.doesNotMatch(state.warning || '', /Worktree kept|may still be working/);
+  assert.equal(s.git('show', `${state.branch}:new.txt`), 'made by agent');
+});
+
+test('a run that ended by itself keeps index.lock', async t => {
+  const s = sandbox(t);
+  s.setCli({ write: 'new.txt', script: lockIndex(s) });
+  s.store.writeTasks([s.task()]);
+  await runTask('task-0001', s.options);
+  assert.match(s.store.readState('task-0001').warning, /Worktree kept[\s\S]*index\.lock/);
+});
+
+test('a worktree in a folder with accents is removed after the run', async t => {
+  const s = sandbox(t, { cli: { write: 'new.txt' } });
+  const settings = path.join(s.store.dataDir, 'settings.json');
+  const worktreesDir = path.join(s.root, 'cópias');
+  fs.writeFileSync(settings, JSON.stringify({ ...JSON.parse(fs.readFileSync(settings, 'utf8')), worktreesDir }));
+  s.store.writeTasks([s.task()]);
+  assert.equal(await runTask('task-0001', s.options), 0);
+  assert.deepEqual(fs.readdirSync(worktreesDir), []);
+});
+
 test('an unclear mix of missing and changed files stops the run before the agent', async t => {
   const s = sandbox(t, { cli: { write: 'new.txt' } });
   const { branch, tree } = interrupted(s, ['--no-checkout']);
@@ -1019,4 +1134,292 @@ test('a task with invalid values fails before the agent starts', async t => {
     assert.match(s.store.readState('task-0001').lastError, message);
   }
   assert.equal(s.calls().length, 0);
+});
+
+test('a run records signs of life and which start of Windows it was', async t => {
+  const s = sandbox(t, { cli: { sleep: 400 } });
+  s.store.writeTasks([s.task()]);
+  const options = { ...s.options, aliveMs: 50, env: { ...s.env, CLAUDE_SCHEDULER_LAUNCH: 'L1' } };
+  assert.equal(await runTask('task-0001', options), 0);
+  const state = s.store.readState('task-0001');
+  assert.equal(state.launch, 'L1');
+  const alive = JSON.parse(fs.readFileSync(path.join(s.dataDir, 'state', 'task-0001.alive'), 'utf8'));
+  assert.equal(alive.startedAt, state.startedAt);
+  assert.ok(Date.parse(alive.seen) - Date.parse(state.startedAt) >= 300);
+});
+
+test('a late start is a warning', async t => {
+  const s = sandbox(t);
+  const planned = new Date(Date.now() - 30 * 60000);
+  s.store.writeTasks([s.task({ triggerTime: planned.toTimeString().slice(0, 5) })]);
+  assert.equal(await runTask('task-0001', s.options), 0);
+  const state = s.store.readState('task-0001');
+  assert.match(state.warning, /^Started (29|30|31) minutes late; .*asleep or off/);
+  assert.equal(state.history[0].warning, state.warning);
+  assert.equal(state.status, 'succeeded');
+});
+
+for (const kind of ['uncaughtException', 'unhandledRejection'])
+  test(`an ${kind} reaches the log, and the exit code is not 0`, async t => {
+    const s = sandbox(t, { cli: { sleep: 3000 } });
+    s.store.writeTasks([s.task()]);
+    // No test may ask this computer to stay awake.
+    const preload = path.join(s.root, 'crash.js');
+    fs.writeFileSync(preload, `
+      require(${JSON.stringify(path.resolve(__dirname, '../cli'))}).keepAwake = () => () => {};
+      const fs = require('fs');
+      const timer = setInterval(() => {
+        if (!fs.existsSync(${JSON.stringify(path.join(s.root, 'calls.jsonl'))})) return;
+        clearInterval(timer);
+        ${kind === 'uncaughtException' ? "throw new Error('boom');" : "Promise.reject(new Error('boom'));"}
+      }, 20);`);
+    const child = spawn(process.execPath, ['--require', preload, path.resolve(__dirname, '../runner.js'), 'task-0001', '--data', s.dataDir, '--manual'],
+      { env: s.env, windowsHide: true, stdio: 'ignore' });
+    const code = await new Promise(resolve => child.on('close', resolve));
+    assert.equal(code, 1);
+    const [log] = fs.readdirSync(s.store.logsDir);
+    assert.match(fs.readFileSync(path.join(s.store.logsDir, log), 'utf8'), /ERROR \(crash\): Error: boom[\s\S]* at /);
+  });
+
+test('booking a retry starts the helper that keeps the computer awake', async t => {
+  const s = sandbox(t, { cli: { code: 1 } });
+  s.store.writeTasks([s.task({ stayAwake: true })]);
+  const seen = [];
+  const startAwake = () => {
+    const state = s.store.readState('task-0001', { held: true });
+    seen.push(state.nextRetryAt || state.safetyRetryAt);
+    throw new Error('it must not matter');
+  };
+  assert.equal(await runTask('task-0001', { ...s.options, startAwake }), 1);
+  assert.equal(seen.length, 2); // the safety retry, then the next attempt
+  assert.ok(seen.every(Boolean));
+  s.store.writeTasks([s.task()]);
+  await runTask('task-0001', { ...s.options, startAwake, retry: true });
+  assert.equal(seen.length, 2);
+});
+
+// ---- the watch that continues an interrupted run
+
+const names = s => s.scheduled.map(([name, , attempt]) => (typeof attempt === 'number' ? `${name} ${attempt}` : name));
+const watched = s => ({ ...s.options, env: { ...s.env, CLAUDE_SCHEDULER_WATCH: '1' } });
+const interrupted = changes => ({ status: 'running', startedAt: '2026-12-22T05:00:00.000Z', trigger: 'schedule', attempts: 1, history: [], ...changes });
+
+test('a run books the watch beside the safety retry and removes both at its normal end', async t => {
+  const s = sandbox(t, { cli: { write: 'new.txt' } });
+  s.store.writeTasks([s.task()]);
+  assert.equal(await runTask('task-0001', watched(s)), 0);
+  assert.deepEqual(names(s), ['retry 1', 'watch', 'unretry 1', 'unwatch', 'disable']);
+});
+
+test('a manual run, the last attempt, and a VBS that cannot watch book none', async t => {
+  const s = sandbox(t, { cli: { code: 7 } });
+  s.store.writeTasks([s.task()]);
+  await runTask('task-0001', { ...watched(s), manual: true });
+  s.store.writeState('task-0001', { status: 'failed', done: false, attempts: 3 });
+  await runTask('task-0001', { ...watched(s), retry: true });
+  s.store.deleteState('task-0001');
+  await runTask('task-0001', s.options);
+  assert.ok(!names(s).includes('watch'));
+});
+
+test('watch does nothing while the run is alive', async t => {
+  const s = sandbox(t);
+  s.store.writeTasks([s.task()]);
+  s.store.writeState('task-0001', interrupted());
+  const release = await acquireLock(s.store.taskKey('task-0001'));
+  assert.equal(await runTask('task-0001', { ...watched(s), watch: true, lockWaitMs: 300, lockPollMs: 50 }), 0);
+  await release();
+  assert.deepEqual([s.scheduled, s.calls(), fs.existsSync(s.store.logsDir)], [[], [], false]);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(s.dataDir, 'state', 'task-0001.json'))).status, 'running');
+});
+
+test('watch continues on the branch, keeping uncommitted files', async t => {
+  const s = sandbox(t, { cli: { write: 'second.txt' } });
+  s.store.writeTasks([s.task()]);
+  const branch = 'auto/task-000-interrupted';
+  const left = path.join(s.worktreesDir, 'left');
+  s.git('worktree', 'add', '-q', '-b', branch, left);
+  fs.writeFileSync(path.join(left, 'first.txt'), 'not committed');
+  s.store.writeState('task-0001', interrupted({ branch, lastBranch: branch, base: s.git('rev-parse', 'HEAD'), baseBranch: 'main' }));
+  assert.equal(await runTask('task-0001', { ...watched(s), watch: true }), 0);
+  const state = s.store.readState('task-0001');
+  assert.deepEqual([state.status, state.attempts, state.trigger, state.branch], ['succeeded', 2, 'retry', branch]);
+  assert.equal(s.git('show', `${branch}:first.txt`), 'not committed');
+  assert.equal(s.git('show', `${branch}:second.txt`), 'made by agent');
+  assert.deepEqual(state.history.map(run => Boolean(run.interrupted)), [true, false]);
+  // The safety retry of the interrupted run goes once the new one is booked. The watch is this very
+  // start, so it is left for its next one to remove.
+  assert.deepEqual(names(s), ['retry 2', 'unretry 1', 'unretry 2', 'disable']);
+  s.scheduled.length = 0;
+  assert.equal(await runTask('task-0001', { ...watched(s), watch: true }), 0);
+  assert.deepEqual(names(s), ['unwatch']);
+  assert.equal(s.calls().filter(call => call.prompt).length, 1);
+});
+
+test('the safety retry is unchanged while the new one cannot be booked', async t => {
+  const s = sandbox(t);
+  s.store.writeTasks([s.task()]);
+  s.store.writeState('task-0001', interrupted());
+  s.scheduler.registerRetry = async () => { throw new Error('no'); };
+  assert.equal(await runTask('task-0001', { ...watched(s), watch: true }), 0);
+  assert.ok(!names(s).includes('unretry 1'));
+});
+
+for (const [name, task, state] of [
+  ['the run ended', {}, { status: 'failed', attempts: 1 }],
+  ['no attempts are left', {}, interrupted({ attempts: 4 })],
+  ['the task is disabled', { enabled: false }, interrupted()],
+  ['it was a manual run', {}, interrupted({ trigger: 'manual' })]
+]) test(`watch removes itself and runs nothing when ${name}`, async t => {
+  const s = sandbox(t);
+  s.store.writeTasks([s.task(task)]);
+  s.store.writeState('task-0001', state);
+  assert.equal(await runTask('task-0001', { ...watched(s), watch: true }), 0);
+  assert.deepEqual([names(s), s.calls()], [['unwatch'], []]);
+});
+
+test('watch never starts beside an agent it cannot end', async t => {
+  const s = sandbox(t);
+  s.store.writeTasks([s.task()]);
+  const other = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { windowsHide: true });
+  t.after(() => other.kill());
+  s.store.writeState('task-0001', interrupted({ agent: { pid: other.pid } }));
+  assert.equal(await runTask('task-0001', { ...watched(s), watch: true }), 0);
+  assert.deepEqual([s.scheduled, s.calls()], [[], []]);
+  assert.equal(s.store.readState('task-0001', { held: true }).attempts, 1);
+});
+
+// ---- the usage limit, when there was no work
+
+const limitResult = JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: "You've hit your limit" });
+const once = { days: [], runDate: '2099-01-01' };
+const hoursFromNow = iso => Math.round((new Date(iso) - Date.now()) / 3600000);
+
+for (const [name, hours, week, wait] of [['5-hour', 0.92, 0.2, 5], ['weekly', 0.95, 0.92, 24]]) {
+  test(`starting above the ${name} limit is not done and is booked later`, { timeout: 60000 }, async t => {
+    const s = sandbox(t, { cli: { output: usageLine(hours, week), silent: true, sleep: 50000 } });
+    s.store.writeTasks([s.task({ ...once, usageLimit: 90 })]);
+    assert.equal(await runTask('task-0001', { ...s.options, tickMs: 100 }), 0);
+    const state = s.store.readState('task-0001');
+    assert.deepEqual([state.status, state.done, state.attempts, state.lastError], ['pending', false, 0, null]);
+    assert.equal(state.warning, `Did not run: the ${name} limit was already at 92%.`);
+    assert.equal(hoursFromNow(state.nextRetryAt), wait);
+    assert.deepEqual(names(s), ['retry 1', 'retry 0', 'unretry 1']);
+    const [run] = state.history;
+    assert.deepEqual([run.ok, run.notRun, run.error, run.publish], [false, true, null, null]);
+  });
+}
+
+test('a repeating task above the limit waits for its next date, and a manual run books nothing', async t => {
+  const s = sandbox(t, { cli: { output: `${usageLine(0.93, 0.2)}\n${limitResult}`, code: 1 } });
+  s.store.writeTasks([s.task({ usageLimit: 90, repeat: true })]);
+  assert.equal(await runTask('task-0001', s.options), 0);
+  let state = s.store.readState('task-0001');
+  assert.deepEqual([state.status, state.done, state.attempts, state.nextRetryAt], ['pending', false, 0, null]);
+  assert.deepEqual(names(s), ['retry 1', 'unretry 1']);
+  s.scheduled.length = 0;
+  s.store.writeTasks([s.task({ ...once, usageLimit: 90 })]);
+  assert.equal(await runTask('task-0001', { ...s.options, manual: true }), 0);
+  state = s.store.readState('task-0001');
+  assert.deepEqual([state.done, state.nextRetryAt, names(s)], [false, null, []]);
+  assert.match(state.warning, /^Did not run/);
+});
+
+test('a later attempt above the limit uses no attempt, and stays on its branch', async t => {
+  const s = sandbox(t, { cli: { output: `${usageLine(0.93, 0.2)}\n${limitResult}`, code: 1 } });
+  s.store.writeTasks([s.task({ ...once, usageLimit: 90 })]);
+  s.git('branch', 'auto/earlier');
+  s.store.writeState('task-0001', { status: 'failed', done: false, attempts: 2, branch: 'auto/earlier' });
+  assert.equal(await runTask('task-0001', { ...s.options, retry: true }), 0);
+  const state = s.store.readState('task-0001');
+  assert.deepEqual([state.attempts, state.branch], [2, 'auto/earlier']);
+  assert.ok(state.nextRetryAt);
+  assert.deepEqual(names(s), ['retry 3', 'retry 2', 'unretry 3']);
+});
+
+test('the safety retry stays when the start after the limit cannot be booked', async t => {
+  const s = sandbox(t, { cli: { output: limitResult, code: 1 } });
+  s.store.writeTasks([s.task({ ...once, usageLimit: 90 })]);
+  const book = s.scheduler.registerRetry;
+  s.scheduler.registerRetry = async (...args) => { if (args[1] === 0) throw new Error('no'); return book(...args); };
+  await runTask('task-0001', s.options);
+  const state = s.store.readState('task-0001');
+  assert.equal(hoursFromNow(state.nextRetryAt), 6);
+  assert.deepEqual(names(s), ['retry 1']);
+});
+
+test('the limit of the CLI without any change did not run', async t => {
+  const s = sandbox(t, { cli: { output: `${usageLine(0.89, 0.2)}\n${limitResult}`, code: 1 } });
+  s.store.writeTasks([s.task({ ...once, usageLimit: 90 })]);
+  await runTask('task-0001', s.options);
+  const state = s.store.readState('task-0001');
+  assert.deepEqual([state.status, state.done, hoursFromNow(state.nextRetryAt)], ['pending', false, 5]);
+  assert.equal(state.warning, 'Did not run: the usage limit was reached.');
+});
+
+test('the real limit between two checks, after some work, is a success without retry', async t => {
+  const s = sandbox(t, { cli: { write: 'new.txt', output: `${usageLine(0.89, 0.2)}\n${limitResult}`, code: 1 } });
+  s.store.writeTasks([s.task({ ...once, usageLimit: 90 })]);
+  assert.equal(await runTask('task-0001', s.options), 0);
+  const state = s.store.readState('task-0001');
+  assert.deepEqual([state.status, state.done, state.nextRetryAt, state.lastError], ['succeeded', true, null, null]);
+  assert.match(state.warning, /reached the usage limit.*may not be finished/);
+  assert.equal(s.git('show', `${state.lastBranch}:new.txt`), 'made by agent');
+});
+
+test('no usage readings warns', async t => {
+  const s = sandbox(t, { cli: { write: 'new.txt' } });
+  s.store.writeTasks([s.task({ usageLimit: 90 })]);
+  await runTask('task-0001', s.options);
+  const state = s.store.readState('task-0001');
+  assert.deepEqual([state.status, state.done], ['succeeded', true]);
+  assert.match(state.warning, /No usage readings/);
+});
+
+test('without git, the limit of the CLI after no work did not run', async t => {
+  const s = sandbox(t, { cli: { output: `${usageLine(0.7, 0.2)}\n${limitResult}`, code: 1 } });
+  s.store.writeTasks([s.task({ ...once, usageLimit: 80, isolation: 'none' })]);
+  await runTask('task-0001', s.options);
+  const state = s.store.readState('task-0001');
+  assert.deepEqual([state.status, state.done, hoursFromNow(state.nextRetryAt)], ['pending', false, 5]);
+});
+
+test('without git, a run that used a tool and then met the limit is done', async t => {
+  const used = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash' }] } });
+  const s = sandbox(t, { cli: { output: `${usageLine(0.7, 0.2)}\n${used}\n${limitResult}`, code: 1 } });
+  s.store.writeTasks([s.task({ ...once, usageLimit: 80, isolation: 'none' })]);
+  await runTask('task-0001', s.options);
+  const state = s.store.readState('task-0001');
+  assert.deepEqual([state.status, state.done, state.nextRetryAt], ['succeeded', true, null]);
+});
+
+test('a limit message in plain text after events is the usage limit', async t => {
+  const s = sandbox(t, { cli: { write: 'new.txt', output: `${usageLine(0.7, 0.2)}\nYou've hit your session limit · resets 5pm`, silent: true, code: 1 } });
+  s.store.writeTasks([s.task({ ...once, usageLimit: 80 })]);
+  await runTask('task-0001', s.options);
+  const state = s.store.readState('task-0001');
+  assert.deepEqual([state.status, state.done, state.nextRetryAt], ['succeeded', true, null]);
+  assert.match(state.warning, /reached the usage limit/);
+});
+
+test('a watch that cannot continue records why, for the page', async t => {
+  const s = sandbox(t);
+  s.store.writeTasks([s.task()]);
+  const other = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { windowsHide: true });
+  t.after(() => other.kill());
+  s.store.writeState('task-0001', interrupted({ agent: { pid: other.pid } }));
+  await runTask('task-0001', { ...watched(s), watch: true });
+  const state = s.store.readState('task-0001');
+  assert.match(state.warning, new RegExp(`cannot continue yet.*process ${other.pid}\\b`));
+  assert.equal(state.history.at(-1).warning, undefined);
+});
+
+test('did not run says that the branch holds work of an earlier attempt', async t => {
+  const s = sandbox(t, { cli: { output: `${usageLine(0.93, 0.2)}\n${limitResult}`, code: 1 } });
+  s.store.writeTasks([s.task({ ...once, usageLimit: 90 })]);
+  const base = s.git('rev-parse', 'HEAD');
+  s.git('branch', 'auto/earlier', s.git('commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'earlier work'));
+  s.store.writeState('task-0001', { status: 'failed', done: false, attempts: 1, branch: 'auto/earlier', base, baseBranch: 'main' });
+  await runTask('task-0001', { ...s.options, retry: true });
+  assert.equal(s.store.readState('task-0001').warning, 'Did not run: the 5-hour limit was already at 93%. The branch holds work already done.');
 });

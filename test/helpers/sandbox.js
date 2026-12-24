@@ -67,9 +67,10 @@ function sandbox(t, { repoName = 'repo', cli = {} } = {}) {
   const store = createStore(dataDir);
   const scheduled = [];
   const record = name => async (...args) => { scheduled.push([name, ...args]); };
-  const scheduler = { registerRetry: record('retry'), unregisterRetry: record('unretry'), disable: record('disable') };
+  const scheduler = { registerRetry: record('retry'), unregisterRetry: record('unretry'), disable: record('disable'), registerWatch: record('watch'), unregisterWatch: record('unwatch') };
   const task = (x = {}) => ({
-    id: 'task-0001', name: 'Test task', projectDir: repo, triggerTime: '05:00', tool: 'claude',
+    // Due now, so that a scheduled run is not a late one.
+    id: 'task-0001', name: 'Test task', projectDir: repo, triggerTime: new Date().toTimeString().slice(0, 5), tool: 'claude',
     model: 'claude-sonnet-4-6', days: ['daily'], runDate: null, repeat: false, isolation: 'worktree',
     branch: '', prompt: 'olá, correção', enabled: true, taskSchedulerName: 'Claude-Auto-task-0001', ...x
   });

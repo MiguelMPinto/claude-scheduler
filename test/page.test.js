@@ -89,6 +89,19 @@ test('the error and the next attempt are separate sentences', () => {
   assert.match(status({ status: 'interrupted', lastError: 'The run was interrupted', nextRetryAt }), /interrupted\. Next attempt: /);
 });
 
+test('an interrupted run says how it ended, only as far as it is known', () => {
+  const p = page();
+  const run = x => aRun({ ok: false, interrupted: true, finishedAt: null, ...x });
+  const both = x => [
+    text(p.set({ item: task({ status: 'interrupted', lastError: 'The run was interrupted', lastRun: run(x) }) }).run('statusLine(item)')),
+    p.set({ theRun: run(x) }).run('runResult(theRun)').text
+  ];
+  for (const line of both({ exitCode: 1, lastSeen: '2026-12-22T05:07:00' })) assert.match(line, /it ended with code 1, last seen .*05:07\./i);
+  for (const line of both({ lastSeen: '2026-12-22T05:07:00' })) assert.match(line, /stopped without warning, last seen .*05:07/i);
+  assert.match(both({ exitCode: 1, lastSeen: '2026-12-22T05:07:00' })[1], /^Interrupted .*05:07: /, 'the end, not the start');
+  for (const line of both({})) assert.doesNotMatch(line, /code|warning/);
+});
+
 test('a run without changes says so, and is not called unverified', () => {
   const p = page().set({ item: task({ status: 'succeeded', done: true, noChanges: true, lastBranch: '' }) });
   assert.match(text(p.run('statusLine(item)')), /nothing changed/);
@@ -638,7 +651,7 @@ test('an old server that lacks the new files leaves a readable message', () => {
 test('every request carries the token', async () => {
   const p = page({ respond: async (method, url) => ({ '/api/meta': { defaultPrompt: '', tools: TOOLS }, '/api/tasks': [] })[url] || { entries: [], readAt: '2026-12-22T00:00:00Z' } });
   await p.run('Promise.all([loadMeta(), loadTasks(), loadSchedule({ refresh: true })])');
-  assert.deepEqual(p.sent.map(x => x.url).sort(), ['/api/meta', '/api/schedule?refresh=1', '/api/tasks']);
+  assert.deepEqual(p.sent.map(x => x.url).sort(), ['/api/awake', '/api/meta', '/api/schedule?refresh=1', '/api/tasks']);
   for (const headers of p.headers) assert.equal(headers['X-Scheduler-Token'], 'token');
 });
 
@@ -750,7 +763,7 @@ test('odd numbers in a run are left out or rounded honestly', () => {
 
 test('saving an old task without a change sends what was stored', () => {
   const p = page();
-  const old = { effort: undefined, context: undefined, github: undefined, session: undefined };
+  const old = { effort: undefined, context: undefined, github: undefined, session: undefined, stayAwake: undefined };
   const cases = [
     task(old), task({ ...old, isolation: 'none' }), task({ tool: 'codex', effort: 'xhigh' }), task({ effort: 'retired' }), task({ model: 'not-listed' }),
     task({ isolation: 'none', github: false }), task({ session: { tool: 'claude', id: 'gone' } }), task({ days: [], runDate: '2020-01-01' }), task({ days: ['mon', 'fri'], repeat: true })
@@ -761,7 +774,7 @@ test('saving an old task without a change sends what was stored', () => {
     p.run(`setIsolation(item.isolation === 'none' ? 'worktree' : 'none'); setIsolation(item.isolation)`);
     assert.equal(p.run('isFormChanged()'), false);
     const form = JSON.parse(JSON.stringify(p.run('taskFromForm(item)')));
-    for (const [key, value] of Object.entries(form)) assert.deepEqual(value, item[key] ?? { effort: '', usageLimit: 0, permissions: item.tool === 'codex' ? 'sandbox' : 'bypass', context: false, github: false, session: null }[key] ?? null, key);
+    for (const [key, value] of Object.entries(form)) assert.deepEqual(value, item[key] ?? { effort: '', usageLimit: 0, permissions: item.tool === 'codex' ? 'sandbox' : 'bypass', context: false, github: false, session: null, stayAwake: false }[key] ?? null, key);
   }
   p.set({ item: task(old) }).run(`loadTask({ ...item, isolation: 'none' }); setIsolation('worktree')`);
   assert.equal(p.run('taskFromForm().github'), false);
@@ -1003,4 +1016,48 @@ test('saving says which version of the task the form shows', async () => {
 
 test('sending again is not offered when it can never work', () => {
   assert.equal(verify(page(), publish({ reason: 'protected-branch', message: 'm' })).action, undefined);
+});
+
+test('a new task keeps the computer awake; a saved one without the choice does not', () => {
+  const p = page();
+  p.run('clearForm()');
+  assert.equal(p.run("$('stayAwake').checked"), true);
+  p.set({ item: task() }).run('loadTask(item)');
+  assert.equal(p.run("$('stayAwake').checked"), false);
+  assert.equal(p.run('taskFromForm(item).stayAwake'), false);
+  assert.match(require('fs').readFileSync(require('path').join(__dirname, '../index.html'), 'utf8'), /plugged in.*lid open.*already asleep/);
+});
+
+test('a run that did not run is not called a failure', () => {
+  const p = page();
+  const run = aRun({ ok: false, notRun: true, error: null, warning: 'Did not run: the weekly limit was already at 92%.' });
+  assert.match(p.set({ theRun: run }).run('runResult(theRun)').text, /^Did not run /);
+  p.context.list = [task({ history: [run], lastRun: run })];
+  p.run('tasks = list');
+  assert.doesNotMatch(p.run('summaryText()'), /failed/);
+  const item = task({ status: 'pending', warning: run.warning, nextRetryAt: '2099-01-01T05:00:00' });
+  assert.match(text(p.set({ item }).run('statusLine(item)')), /already at 92%\. Starts /);
+});
+
+test('the page warns on battery and on a silent helper', async () => {
+  let state = 'battery';
+  const p = page({ respond: (method, url) => url === '/api/awake' ? { state } : [] });
+  const line = async next => {
+    state = next;
+    await p.run('loadAwake()');
+    return p.$('awakeState').hidden ? '' : p.$('awakeState').textContent;
+  };
+  assert.match(await line('battery'), /battery.*not being kept awake/i);
+  assert.match(await line('off'), /battery/, 'a helper that is just starting is not called missing');
+  await p.run('loadAwake(true)');
+  assert.match(p.$('awakeState').textContent, /not running/);
+  assert.match(await line('holding'), /^Keeping the computer awake\.$/);
+  assert.match(await line('waiting'), /12 hours before/);
+  assert.equal(await line('none'), '');
+});
+
+test('an interrupted run that cannot continue says why', () => {
+  const p = page();
+  p.context.item = task({ status: 'interrupted', lastError: 'The run was interrupted', warning: 'The run cannot continue yet.' });
+  assert.match(text(p.run('statusLine(item)')), /interrupted\. The run cannot continue yet\./);
 });

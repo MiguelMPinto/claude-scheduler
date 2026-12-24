@@ -72,7 +72,7 @@ A lista mostra so pastas, nunca ficheiros, e no maximo 1000 de cada vez. As past
 
 Se uma execucao falhar, ha ate tres novas tentativas: ao fim de 15 minutos, 1 hora e 5 horas. As novas tentativas continuam na mesma branch. Se o CLI nao estiver instalado ou nao tiver sessao iniciada, nao ha nova tentativa: resolve o problema e volta a correr a tarefa.
 
-Se o computador se desligar a meio, a tarefa aparece como interrompida, com a hora da proxima tentativa. Podes usar `Run Again` para nao esperar por ela.
+Se o computador se desligar a meio, a tarefa aparece como interrompida, com a hora da proxima tentativa. Se so o processo da execucao parar, com o computador ligado, ela continua sozinha em cerca de 10 minutos, na mesma branch e sem perder o que ficou por gravar (nas tarefas guardadas a partir desta versao). Matar a execucao de proposito faz o mesmo: para a travar, desativa a tarefa. Podes usar `Run Again` para nao esperar.
 
 Uma execucao que nao altera nada nao deixa uma branch vazia.
 
@@ -102,7 +102,7 @@ Em **Permissions** escolhes o que a ferramenta pode fazer sem ninguem a responde
 
 ### Trabalhar ate um limite
 
-Com o Claude Code, **Work until** pode ser uma percentagem do limite de utilizacao. A execucao pode entao durar ate 5 horas e para quando o limite de 5 horas ou o semanal chega a essa percentagem. O que estiver feito fica guardado na branch. Sem percentagem, cada execucao tem no maximo 60 passos e uma hora.
+Com o Claude Code, **Work until** pode ser uma percentagem do limite de utilizacao. A execucao pode entao durar ate 5 horas e para quando o limite de 5 horas ou o semanal chega a essa percentagem. O que estiver feito fica guardado na branch. Se a execucao ja comecar nessa percentagem ou acima, a tarefa nao fica concluida nem gasta uma tentativa: uma tarefa **Once** volta a tentar 5 horas depois (limite de 5 horas) ou 24 horas depois (limite semanal), uma tarefa repetida espera pela data seguinte, e um teste manual nao marca nada. Sem percentagem, cada execucao tem no maximo 60 passos e uma hora.
 
 > **Atencao:** em **Bypass permissions** a ferramenta corre qualquer comando sem perguntar. A worktree protege a tua branch, mas nao e uma sandbox: o agente pode aceder ao resto do computador. Agenda apenas prompts em que confias.
 
@@ -165,25 +165,25 @@ Para usar um executavel especifico, cria `settings.json` na pasta da aplicacao:
 
 As variaveis `CLAUDE_SCHEDULER_PORT` e `CLAUDE_SCHEDULER_DATA` mudam a porta e a pasta de dados. Cada pasta de dados so pode ter um servidor aberto.
 
-## Acordar o PC automaticamente
+## Manter o PC acordado
 
-As tarefas pedem ao Windows para acordar o PC a partir do sleep. Para isso funcionar, os temporizadores de reativacao tem de estar ativos. Enquanto uma tarefa corre, o runner pede ao Windows para nao suspender.
+Muitos portateis recentes usam Modern Standby (ve com `powercfg /a`, "S0") e uma tarefa agendada nao os acorda de forma fiavel: corre so quando o PC sair da suspensao. Por isso, o que funciona e nao o deixar adormecer.
 
-Se o PC estiver desligado a hora marcada, a tarefa corre depois de voltares a iniciar sessao, e o log regista o atraso.
+Com **Keep the computer awake** (ligado nas tarefas novas), um processo escondido pede ao Windows para nao suspender durante as 12 horas antes de cada inicio e ate 10 minutos depois. O ecra pode apagar. Termina quando nenhuma tarefa espera por ele e nao altera os planos de energia.
+
+So funciona:
+
+- ligado a corrente (com bateria o pedido e retirado);
+- com a tampa aberta;
+- sem escolher Suspender nem carregar no botao de energia.
+
+Enquanto alguma tarefa o pedir, a aplicacao poe um ficheiro `claude-scheduler-awake-*.vbs` na pasta Arranque do Windows (`shell:startup`), para o processo voltar a arrancar quando inicias sessao, sem abrires a aplicacao. O ficheiro e removido quando nenhuma tarefa precisa. A pagina diz se o PC esta a ser mantido acordado, se esta com bateria ou se o processo nao esta a correr.
+
+Enquanto uma tarefa corre, o runner tambem pede ao Windows para nao suspender.
+
+As tarefas continuam a pedir ao Windows para acordar o PC (precisa dos temporizadores de reativacao ativos, em **Opcoes de energia avancadas → Suspensao**), mas nao contes com isso. Se o PC estiver suspenso ou desligado a hora marcada, a tarefa corre depois, e o atraso fica registado.
 
 > Nao funciona com o PC completamente desligado. Para isso, a unica opcao e configurar o BIOS (ver em baixo).
-
-### Sleep → acordar automaticamente
-
-**Passo 1 — Ativar wake timers no Windows**
-
-1. Prime `Win + R`, escreve `powercfg.cpl` e prime Enter.
-2. Clica em **Alterar definicoes do esquema** no plano de energia ativo.
-3. Clica em **Alterar definicoes de energia avancadas**.
-4. Expande **Suspensao → Permitir temporizadores de reativacao**.
-5. Muda o valor para **Ativar**.
-   - Em portatil, faz isto tanto em **Com bateria** como em **Ligado a corrente**.
-6. Clica em OK.
 
 ### PC desligado → ligar automaticamente (BIOS)
 

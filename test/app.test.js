@@ -52,7 +52,7 @@ function fakes() {
   return f;
 }
 
-async function server(t, { fail = {}, ready } = {}) {
+async function server(t, { fail = {}, ready, startAwake } = {}) {
   const s = sandbox(t);
   const f = fakes();
   const windows = new Map(); // what Task Scheduler would hold
@@ -71,7 +71,7 @@ async function server(t, { fail = {}, ready } = {}) {
   const started = [];
   const app = createApp({
     store: s.store, scheduler, token: TOKEN, startRunner: id => started.push(id), ready, now: () => f.now,
-    github: f.github, sessions: f.sessions, tools: f.tools
+    github: f.github, sessions: f.sessions, tools: f.tools, startAwake
   });
   const listener = app.listen(0, '127.0.0.1');
   await new Promise(resolve => listener.once('listening', resolve));
@@ -847,7 +847,7 @@ test('a damaged settings file is reported as the problem of every tool', async t
 
 test('a request without the token has no effect, on any route', async t => {
   const s = await server(t);
-  const open = ['/', '/schedule.js', '/page.js', '/picker.js', '/page.css', '/icon.ico', '/favicon.ico', '/api/health', '/api/tasks', '/api/tasks/:id/runs', '/api/tasks/:id/log', '/api/tasks/:id/checks', '/api/schedule'];
+  const open = ['/', '/schedule.js', '/page.js', '/picker.js', '/page.css', '/icon.ico', '/favicon.ico', '/api/health', '/api/tasks', '/api/awake', '/api/tasks/:id/runs', '/api/tasks/:id/log', '/api/tasks/:id/checks', '/api/schedule'];
   const { id } = await create(s);
   withRuns(s, id, { startedAt: RUN, branch: 'auto/b' });
   const before = JSON.stringify([s.store.readTasks(), s.store.readState(id), [...s.windows]]);
@@ -1119,4 +1119,52 @@ test('a project folder that does not answer does not stop the server', async t =
   const reply = await s.request('PUT', `/api/tasks/${task.id}`, { projectDir: 'C:\\dead' });
   assert.match(reply.error, /took too long to answer/);
   assert.ok(!sync.mock.calls.some(call => String(call.arguments[0]).includes('dead')));
+});
+
+test('deleting a task tells the helper, and the page can ask what it does', async t => {
+  let starts = 0;
+  const s = await server(t, { startAwake: () => { starts++; } });
+  const { task } = await s.request('POST', '/api/tasks', s.input({ stayAwake: true }));
+  assert.equal((await s.request('GET', '/api/awake')).json.state, 'off');
+  starts = 0;
+  await s.request('DELETE', `/api/tasks/${task.id}`);
+  assert.equal(starts, 1);
+  assert.equal((await s.request('GET', '/api/awake')).json.state, 'none');
+});
+
+test('saving starts the helper; a task without stayAwake means off', async t => {
+  let starts = 0;
+  const s = await server(t, { startAwake: () => { starts++; } });
+  const { task } = await s.request('POST', '/api/tasks', s.input());
+  assert.equal(task.stayAwake, false);
+  assert.equal(starts, 1);
+  const { task: saved } = await s.request('PUT', `/api/tasks/${task.id}`, { stayAwake: true });
+  assert.equal(saved.stayAwake, true);
+  assert.equal(starts, 2);
+  await s.request('POST', `/api/tasks/${task.id}/reset`);
+  assert.equal(starts, 3);
+  assert.match((await s.request('PUT', `/api/tasks/${task.id}`, { stayAwake: 'yes' })).error, /STAYAWAKE/);
+});
+
+test('a helper that cannot start does not stop a save', async t => {
+  const s = await server(t, { startAwake: () => { throw new Error('no'); } });
+  assert.ok((await s.request('POST', '/api/tasks', s.input({ stayAwake: true }))).task);
+});
+
+test('the watch of a task is not a booking to show, nor a leftover', async t => {
+  const s = await server(t);
+  const { task } = await s.request('POST', '/api/tasks', s.input());
+  s.windows.set(`${task.taskSchedulerName}-retry-watch`, 'x');
+  s.windows.set('Claude-Auto-gone-retry-watch', 'x');
+  const { entries } = (await s.request('GET', '/api/schedule?refresh=1')).json;
+  assert.deepEqual(entries.map(entry => [entry.name, entry.taskId]), [[task.taskSchedulerName, task.id], ['Claude-Auto-gone-retry-watch', null]]);
+});
+
+test('the time of a running watch is not a next start', async t => {
+  const s = await server(t);
+  const { task } = await s.request('POST', '/api/tasks', s.input());
+  const name = `${task.taskSchedulerName}-retry-watch`;
+  s.scheduler.list = async () => [{ name, state: 'Running', nextRun: '2099-01-01T05:10:00', lastRun: null, lastResult: null }];
+  const { entries } = (await s.request('GET', '/api/schedule?refresh=1')).json;
+  assert.deepEqual(entries.map(entry => [entry.taskId, entry.state, entry.nextRun]), [[task.id, 'Running', null]]);
 });

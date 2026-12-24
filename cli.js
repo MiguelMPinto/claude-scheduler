@@ -89,14 +89,16 @@ const EXIT_GRACE_MS = 3000;
 const hasEnded = child => child.exitCode !== null || child.signalCode !== null;
 
 const MARK = 'CLAUDE_SCHEDULER_COMMAND';
+// Another name, so that a program of this app that the agent starts does not replace it.
+const RUN_MARK = 'CLAUDE_SCHEDULER_RUN';
 
 // Git Bash breaks the chain of parents of what a hook starts, so taskkill cannot find it. The mark in its
-// environment does.
+// environment does. Resolves to null when they cannot be looked for.
 function markedProcesses(mark) {
   const script = `!read mark; for p in /proc/[0-9]*; do grep -qs "$mark" $p/environ && cat $p/winpid; done; true`;
   return new Promise(resolve => {
     const child = execFile('git', ['-c', `alias.marked=${script}`, 'marked'], { env: withoutRepository(process.env), windowsHide: true, encoding: 'utf8', timeout: 20000 },
-      (error, stdout) => resolve(error ? [] : stdout.split(/\s+/).filter(Boolean)));
+      (error, stdout) => resolve(error ? null : stdout.split(/\s+/).filter(Boolean)));
     child.stdin?.on('error', () => {});
     child.stdin?.end(`${mark}\n`);
   });
@@ -125,17 +127,32 @@ function runProgram(file, args, { cwd, env, input = '', limitMs, maxBuffer = 64 
       if (hasEnded(child)) return;
       timedOut = true;
       await killTree(child.pid);
-      await Promise.all((await markedProcesses(mark)).map(killTree));
+      await Promise.all((await markedProcesses(mark) || []).map(killTree));
       tooSlow();
     }, limitMs);
   });
 }
 
-function runCli({ file, args, cwd, env, prompt, onOutput, timeoutMs, tickMs = 5000, onAlive = () => {}, onSuspend = () => {}, shouldStop = () => false }) {
+// Ends the CLI, what it started, and what carries its mark: only those are certainly of this run.
+// Resolves to nothing when all of it ended, else to the numbers still there, none when it could not look.
+async function endRun(pid, mark, find) {
+  await killTree(pid);
+  const found = await find(mark);
+  if (!found?.length) return found ? undefined : [];
+  await Promise.all(found.map(killTree));
+  const left = await find(mark);
+  return left && !left.length ? undefined : left || [];
+}
+
+function runCli({
+  file, args, cwd, env, prompt, onOutput, timeoutMs, tickMs = 5000, onAlive = () => {}, onSuspend = () => {}, shouldStop = () => false,
+  markedProcesses: find = markedProcesses
+}) {
   return new Promise((resolve, reject) => {
     const command = commandLine(file, args);
     const from = Date.now();
-    const child = spawn(command.file, command.args, { cwd, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], ...command.options });
+    const mark = randomUUID();
+    const child = spawn(command.file, command.args, { cwd, env: { ...env, [RUN_MARK]: mark }, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], ...command.options });
     // The number is certainly ours as long as the process has not ended.
     const confirm = () => { if (child.pid && !hasEnded(child)) onAlive({ pid: child.pid, from, to: Date.now() }); };
     confirm();
@@ -144,6 +161,7 @@ function runCli({ file, args, cwd, env, prompt, onOutput, timeoutMs, tickMs = 50
     let stopped = false;
     let awake = 0;
     let grace = null;
+    let ending = null; // what could not be ended, once a stop is done
     let last = Date.now();
     let lastTick = performance.now();
     // Counts only time the computer was awake, and notices when it slept.
@@ -160,7 +178,8 @@ function runCli({ file, args, cwd, env, prompt, onOutput, timeoutMs, tickMs = 50
       stopped = shouldStop();
       timedOut = !stopped && awake >= timeoutMs;
       if (stopped || timedOut) {
-        killTree(child.pid).then(() => { grace ??= setTimeout(finish, EXIT_GRACE_MS, null); });
+        ending = endRun(child.pid, mark, find);
+        ending.then(() => { grace ??= setTimeout(finish, EXIT_GRACE_MS, null); });
       }
     }, tickMs);
     child.stdout.on('data', chunk => onOutput(chunk, 'stdout'));
@@ -168,12 +187,13 @@ function runCli({ file, args, cwd, env, prompt, onOutput, timeoutMs, tickMs = 50
     child.stdin.on('error', () => { /* the CLI may exit without reading its input */ });
     child.on('error', e => { clearInterval(timer); reject(e); });
     // A process the CLI left behind can hold its output open, so 'close' may never come.
-    const finish = code => {
+    const finish = async code => {
       clearInterval(timer);
       clearTimeout(grace);
       child.stdout.destroy();
       child.stderr.destroy();
-      resolve({ code, timedOut, ...(stopped && { stopped }) });
+      const left = await ending;
+      resolve({ code, timedOut, ...(stopped && { stopped }), ...(left && { left }) });
     };
     child.on('exit', code => { grace ??= setTimeout(finish, EXIT_GRACE_MS, code); });
     child.on('close', finish);
@@ -211,21 +231,34 @@ async function endLeftover({ pid, from, to }) {
   return left ? describe(left) : null;
 }
 
-// Asks Windows to stay awake for as long as this process lives or until stop() is called.
-function keepAwake(onError) {
-  const script = [
+// "acOnly" withdraws the request while the computer runs on battery.
+function awakeScript({ pid, acOnly = false }) {
+  return [
     "$ProgressPreference='SilentlyContinue'",
     "$p = Add-Type -PassThru -Name Power -Namespace Win32 -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern uint SetThreadExecutionState(uint flags);'",
-    `while (Get-Process -Id ${process.pid} -ErrorAction SilentlyContinue) {`,
-    '  if ($p::SetThreadExecutionState([uint32]"0x80000001") -eq 0) { exit 1 }',
+    ...(acOnly ? ['Add-Type -AssemblyName System.Windows.Forms'] : []),
+    `while (Get-Process -Id ${pid} -ErrorAction SilentlyContinue) {`,
+    ...(acOnly ? [
+      "  $offline = [System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus -eq 'Offline'",
+      "  if ($offline -ne $was) { $was = $offline; [Console]::Out.WriteLine($(if ($offline) { 'battery' } else { 'mains' })) }",
+      '  $flags = if ($offline) { "0x80000000" } else { "0x80000001" }'
+    ] : ['  $flags = "0x80000001"']),
+    '  if ($p::SetThreadExecutionState([uint32]$flags) -eq 0) { exit 1 }',
     '  Start-Sleep -Seconds 20',
     '}'
   ].join('\n');
+}
+
+// Asks Windows to stay awake for as long as this process lives or until stop() is called. With "acOnly",
+// onPower hears whether the computer is on battery.
+function keepAwake(onError, { acOnly = false, onPower } = {}) {
+  const script = awakeScript({ pid: process.pid, acOnly });
   let stopped = false;
-  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { windowsHide: true, stdio: 'ignore' });
+  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { windowsHide: true, stdio: ['ignore', onPower ? 'pipe' : 'ignore', 'ignore'] });
+  child.stdout?.on('data', chunk => onPower(String(chunk).trim().endsWith('battery')));
   child.on('error', e => onError(e.message));
   child.on('exit', code => { if (!stopped) onError(`helper stopped with code ${code}`); });
   return () => { stopped = true; child.kill(); };
 }
 
-module.exports = { killTree, runProgram, findTool, probeTools, runCli, endLeftover, keepAwake };
+module.exports = { killTree, runProgram, findTool, probeTools, runCli, endLeftover, keepAwake, awakeScript };

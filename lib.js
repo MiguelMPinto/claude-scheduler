@@ -1,5 +1,6 @@
 'use strict';
 const fs = require('fs');
+const path = require('path');
 
 const TASK_PREFIX = 'Claude-Auto-';
 const LEGACY_TASK_NAME = 'Claude Auto Plan Execute';
@@ -91,6 +92,7 @@ const TOOLS = {
         summary.usage = { fiveHour: percent(hours), weekly: percent(week) };
       }
       if (line.type === 'assistant') {
+        summary.usedTool ||= line.message.content.some(block => block.type === 'tool_use');
         return line.message.content.map(block => {
           if (block.type === 'text') return `${block.text}\n`;
           return block.type === 'tool_use' ? `> ${block.name}\n` : '';
@@ -323,7 +325,7 @@ function validateTaskInput(task, now = new Date(), { allowPast = false } = {}) {
 }
 
 // Tasks saved by older versions have none of these.
-function optionError({ tool, effort, permissions, usageLimit, context, session, github, isolation }) {
+function optionError({ tool, effort, permissions, usageLimit, context, session, github, isolation, stayAwake }) {
   if (effort && !TOOLS[tool].efforts.includes(effort)) return 'Invalid EFFORT';
   if (permissions && !TOOLS[tool].permissions.some(([id]) => id === permissions)) return 'Invalid PERMISSIONS';
   const percentage = Number.isInteger(usageLimit) && usageLimit >= 10 && usageLimit <= 95 && TOOLS[tool].reportsUsage;
@@ -331,6 +333,7 @@ function optionError({ tool, effort, permissions, usageLimit, context, session, 
   if (context !== undefined && typeof context !== 'boolean') return 'Invalid CONTEXT';
   if (session && !(SESSION_TOOLS.includes(session.tool) && UUID.test(session.id))) return 'Invalid SESSION';
   if (github !== undefined && typeof github !== 'boolean') return 'Invalid GITHUB';
+  if (stayAwake !== undefined && typeof stayAwake !== 'boolean') return 'Invalid STAYAWAKE';
   return github && isolation === 'none' ? 'GITHUB needs a separate git branch' : null;
 }
 
@@ -342,24 +345,56 @@ function branchError(branch) {
 
 const vbsString = value => `"${String(value).replace(/"/g, '""')}"`;
 
-// Runs hidden and hands the runner's exit code back to Task Scheduler.
+// Runs hidden and hands the runner's exit code back to Task Scheduler. It outlives a runner that is
+// ended from outside, so it also writes that code down, with the start it belongs to. Only a start that
+// became a run does: one that did nothing must leave the record of an interrupted run alone.
 function renderRunClaudeVbs({ nodePath, runnerPath, taskId, dataDir }) {
   // shell.Run expands %NAME%, so paths travel in variables: their own percent signs stay as they are.
   return [
     'Option Explicit',
-    'Dim shell, env, command, rc',
+    'Dim shell, env, command, rc, launch, files, seen, record',
     'Set shell = CreateObject("WScript.Shell")',
     'Set env = shell.Environment("PROCESS")',
     `env("CLAUDE_SCHEDULER_NODE") = ${vbsString(nodePath)}`,
     `env("CLAUDE_SCHEDULER_RUNNER") = ${vbsString(runnerPath)}`,
     `env("CLAUDE_SCHEDULER_RUN_DATA") = ${vbsString(dataDir)}`,
     `command = ${vbsString(`"%CLAUDE_SCHEDULER_NODE%" "%CLAUDE_SCHEDULER_RUNNER%" "${taskId}" --data "%CLAUDE_SCHEDULER_RUN_DATA%"`)}`,
-    'If WScript.Arguments.Count > 0 Then command = command & " --retry"',
+    'Randomize',
+    'launch = CStr(CDbl(Now)) & "-" & CStr(Int(Rnd * 1000000000))',
+    'env("CLAUDE_SCHEDULER_LAUNCH") = launch',
+    // Without this the runner books no watch: an older VBS would start it as a retry.
+    'env("CLAUDE_SCHEDULER_WATCH") = "1"',
+    'If WScript.Arguments.Count > 0 Then command = command & " --" & WScript.Arguments(0)',
     'rc = 1',
     'On Error Resume Next',
     'rc = shell.Run(command, 0, True)',
     'If Err.Number <> 0 Then rc = 1',
+    'Set files = CreateObject("Scripting.FileSystemObject")',
+    'seen = ""',
+    `seen = files.OpenTextFile(${vbsString(path.join(dataDir, 'state', `${taskId}.json`))}).ReadAll`,
+    'If InStr(seen, Chr(34) & launch & Chr(34)) > 0 Then',
+    `  Set record = files.CreateTextFile(${vbsString(path.join(dataDir, 'state', `${taskId}.exit`))}, True)`,
+    '  record.WriteLine launch',
+    '  record.WriteLine rc',
+    '  record.Close',
+    'End If',
     'WScript.Quit rc'
+  ].join('\r\n');
+}
+
+// Starts the helper that keeps the computer awake after a sign-in, from the Startup folder. The paths travel
+// in variables, as in the script above. Whatever fails, nothing is shown.
+function renderAwakeVbs({ nodePath, scriptPath, dataDir, startupDir }) {
+  return [
+    "' Claude Scheduler: keeps the computer awake before a task. The app removes this file when no task needs it.",
+    'On Error Resume Next',
+    'Set shell = CreateObject("WScript.Shell")',
+    'Set env = shell.Environment("PROCESS")',
+    `env("CLAUDE_SCHEDULER_NODE") = ${vbsString(nodePath)}`,
+    `env("CLAUDE_SCHEDULER_AWAKE") = ${vbsString(scriptPath)}`,
+    `env("CLAUDE_SCHEDULER_RUN_DATA") = ${vbsString(dataDir)}`,
+    `env("CLAUDE_SCHEDULER_STARTUP_DIR") = ${vbsString(startupDir)}`,
+    `shell.Run ${vbsString('"%CLAUDE_SCHEDULER_NODE%" "%CLAUDE_SCHEDULER_AWAKE%" --data "%CLAUDE_SCHEDULER_RUN_DATA%" --startup "%CLAUDE_SCHEDULER_STARTUP_DIR%"')}, 0, False`
   ].join('\r\n');
 }
 
@@ -425,6 +460,22 @@ function renderRetryScript(task, vbsPath, attempt, at) {
   ]);
 }
 
+const WATCH_MINUTES = 10;
+
+// Looks, every few minutes while a run lasts, for a run that stopped without ending. It does not wake the
+// computer: a run in progress keeps it awake, and after a shutdown the next look is soon enough.
+function renderWatchScript(task, vbsPath, from) {
+  const stamp = localStamp(from);
+  return psScript([
+    actionLine(vbsPath, ' watch'),
+    `$trigger = New-ScheduledTaskTrigger -Once -At '${stamp}' -RepetitionInterval (New-TimeSpan -Minutes ${WATCH_MINUTES}) -RepetitionDuration (New-TimeSpan -Days 7)`,
+    `$trigger.StartBoundary = '${stamp}'`,
+    `$trigger.EndBoundary = '${localStamp(new Date(from.getTime() + 7 * 86400000))}'`,
+    `$settings = ${SETTINGS.replace(' -WakeToRun', '')} -DeleteExpiredTaskAfter (New-TimeSpan -Days 1)`,
+    `$null = Register-ScheduledTask -TaskName ${psSingleQuoted(`${task.taskSchedulerName}-retry-watch`)} -Action $action -Trigger $trigger -Settings $settings -RunLevel Limited -Force`
+  ]);
+}
+
 const AUTH_FAILURE = /failed to authenticate|not logged in|please run \/login|401 (oauth|unauthorized)|oauth (access )?token (has expired|is invalid)/i;
 const QUOTA_FAILURE = /(hit|reached|exceeded) (your|the) [\w -]*limit|usage limit reached|rate.?limit(ed| exceeded)|quota exceeded/i;
 const NETWORK_FAILURE = /unable to connect|connectionrefused|ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|network error/i;
@@ -450,7 +501,8 @@ function classifyResult({ tool, code, output = '', error = null, timedOut = fals
   const tail = error || text.slice(-2000);
   const { auth, quota } = TOOLS[tool]?.failures || {};
   if (AUTH_FAILURE.test(tail) || auth?.test(tail)) return fail('auth', false);
-  if (QUOTA_FAILURE.test(tail) || quota?.test(tail)) return fail('quota');
+  // The exact message in plain text counts even when the events say only that the CLI stopped early.
+  if (QUOTA_FAILURE.test(tail) || quota?.test(tail) || QUOTA_MESSAGE.test(text.slice(-2000))) return fail('quota');
   return fail(NETWORK_FAILURE.test(tail) ? 'network' : 'error');
 }
 
@@ -461,6 +513,6 @@ function retryDelayMinutes(attempt) {
 module.exports = {
   TASK_PREFIX, LEGACY_TASK_NAME, SCHEDULER_LIMIT_HOURS, DEFAULT_PROMPT, WEEK_DAYS, TOOLS, SESSION_TOOLS, UUID, PROTECTED_BRANCHES,
   validateTaskInput, projectDirError, branchError, parseRunDate, buildToolArgs, buildInput, agentEnv, withoutRepository,
-  renderRunClaudeVbs, encodeVbs, renderPowerShellTaskScript, renderRetryScript, psScript, psSingleQuoted,
+  renderRunClaudeVbs, renderAwakeVbs, encodeVbs, renderPowerShellTaskScript, renderRetryScript, renderWatchScript, WATCH_MINUTES, psScript, psSingleQuoted,
   classifyResult, retryDelayMinutes, cut
 };

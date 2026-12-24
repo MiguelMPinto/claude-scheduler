@@ -13,6 +13,11 @@ function pause(ms) {
 }
 
 // Write to a temporary file and rename, so a crash never leaves half a file.
+// fs.rmSync does nothing, and says nothing, for a path with accents in some versions of Node.
+function removeFile(file) {
+  try { fs.unlinkSync(file); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+}
+
 function writeJson(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
@@ -25,7 +30,7 @@ function writeJson(file, value) {
     try { return fs.renameSync(tmp, file); } catch (e) {
       // Windows refuses the rename while another process is reading the target.
       if (attempt >= 20 || !IN_USE.includes(e.code)) {
-        fs.rmSync(tmp, { force: true });
+        removeFile(tmp);
         throw e;
       }
       pause(25);
@@ -116,6 +121,26 @@ function createStore(dataDir) {
     return { ...state, history: Array.isArray(state.history) ? state.history.filter(isRecord) : [] };
   }
 
+  // Signs of life, and what the VBS saw: all that is known about a run whose process just ended.
+  const aliveFile = id => at('state', `${id}.alive`);
+  const exitFile = id => at('state', `${id}.exit`);
+  // Why a watch could not continue the run yet.
+  const blockedFile = id => at('state', `${id}.blocked`);
+
+  // A record that is missing, damaged or about an older run says nothing.
+  function lastSigns(id, { startedAt, launch }) {
+    const signs = {};
+    try {
+      const alive = readJson(aliveFile(id), null);
+      if (alive?.startedAt === startedAt) signs.lastSeen = alive.seen;
+    } catch { /* unknown */ }
+    try {
+      const [start, code] = fs.readFileSync(exitFile(id), 'utf8').split(/\r?\n/);
+      if (launch && start === launch && /^-?\d+$/.test(code)) signs.exitCode = Number(code);
+    } catch { /* unknown */ }
+    return signs;
+  }
+
   // Until there is a new record.
   function wasDamaged(id) {
     try { return fs.readdirSync(at('state')).some(name => name.startsWith(`${id}.json.damaged-`)); } catch { return false; }
@@ -133,12 +158,19 @@ function createStore(dataDir) {
       state.history = [...state.history.slice(0, -1), { ...last, publish }];
     }
     if (busy) {
-      const { startedAt, trigger, lastBranch = '', safetyRetryAt } = state;
-      state.history = [...state.history, { startedAt, finishedAt: null, ok: false, interrupted: true, trigger, branch: lastBranch }];
+      const { startedAt, trigger, lastBranch = '', safetyRetryAt, logFile } = state;
+      state.history = [...state.history, {
+        startedAt, finishedAt: null, ok: false, interrupted: true, trigger, branch: lastBranch,
+        ...(logFile && { logFile }), ...lastSigns(id, state)
+      }];
       if (new Date(safetyRetryAt || 0) > new Date()) state.nextRetryAt = safetyRetryAt;
       state.status = 'interrupted';
       state.lastError = 'The run was interrupted before it finished';
       state.lastErrorKind = 'interrupted';
+      try {
+        const blocked = readJson(blockedFile(id), null);
+        if (blocked?.startedAt === startedAt) state.warning = blocked.reason;
+      } catch { /* unknown */ }
     }
     return state;
   }
@@ -160,8 +192,12 @@ function createStore(dataDir) {
     taskKey,
     readState,
     writeState,
-    deleteState: id => fs.rmSync(stateFile(id), { force: true })
+    writeBlocked: (id, startedAt, reason) => writeJson(blockedFile(id), { startedAt, reason }),
+    writeAlive: (id, startedAt, seen = new Date()) => writeJson(aliveFile(id), { startedAt, seen: seen.toISOString() }),
+    writeAwake: value => writeJson(at('awake.json'), value),
+    readAwake: () => readJson(at('awake.json'), {}),
+    deleteState: id => [stateFile(id), aliveFile(id), exitFile(id), blockedFile(id)].forEach(removeFile)
   };
 }
 
-module.exports = { createStore, acquireLock, defaultWorktreesDir };
+module.exports = { createStore, acquireLock, isLocked, defaultWorktreesDir, removeFile };

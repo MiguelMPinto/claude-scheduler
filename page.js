@@ -347,8 +347,17 @@ function windowsState(task) {
   return { state: 'booked', text: at ? `Booked in Windows for ${whenText(at)}` : 'Booked in Windows', entry: main || entries[0] };
 }
 
+// Only what was recorded: why a process ended is not known.
+function howItEnded(run) {
+  const seen = run?.lastSeen ? `, last seen ${whenText(run.lastSeen)}` : '';
+  if (typeof run?.exitCode === 'number') return `it ended with code ${run.exitCode}${seen}`;
+  return seen && `it stopped without warning${seen}`;
+}
+
 function statusLine(task) {
-  const error = sentence(task.lastError || (task.status === 'interrupted' ? 'The run was interrupted' : 'no reason was recorded'));
+  let error = sentence(task.lastError || (task.status === 'interrupted' ? 'The run was interrupted' : 'no reason was recorded'));
+  const ended = task.status === 'interrupted' && task.lastRun?.interrupted ? howItEnded(task.lastRun) : '';
+  if (ended) error += ` ${sentence(ended[0].toUpperCase() + ended.slice(1))}`;
   const retry = task.nextRetryAt ? ` Next attempt: ${whenText(task.nextRetryAt)}.` : '';
   const subject = task.lastRun?.trigger === 'manual' ? 'Test run finished' : 'Finished';
   const changes = task.lastRun && typeof task.lastRun.files === 'number' && !task.noChanges ? `${count(task.lastRun.files, 'file')} changed` : '';
@@ -358,9 +367,10 @@ function statusLine(task) {
     running: { tone: 'busy', icon: 'running', text: `Running since ${whenText(task.startedAt)}` },
     succeeded: { tone: 'neutral', icon: 'check', text: `${subject} ${whenText(task.finishedAt)}${notes && `, ${notes}`}` },
     failed: { tone: 'bad', icon: 'cross', text: `Failed ${whenText(task.finishedAt)}: ${error}${retry}` },
-    interrupted: { tone: 'bad', icon: 'cross', text: `${error}${retry}` }
+    interrupted: { tone: 'bad', icon: 'cross', text: `${error}${task.warning ? ` ${sentence(task.warning)}` : ''}${retry}` }
   };
-  return statement(lines[task.status] || { tone: 'none', icon: 'planned', text: task.nextRetryAt ? `Starts ${whenText(task.nextRetryAt)}` : task.warning || 'Not run yet' });
+  const waits = [task.warning, task.nextRetryAt && `Starts ${whenText(task.nextRetryAt)}`].filter(Boolean).join(' ');
+  return statement(lines[task.status] || { tone: 'none', icon: 'planned', text: waits || 'Not run yet' });
 }
 
 // ---- verification on GitHub
@@ -393,7 +403,8 @@ function verification(task, run, state) {
 
 function notSent(task, run, say, send) {
   let text = 'this run was not sent to GitHub';
-  if (run.ok === false) text = 'failed runs are not sent to GitHub';
+  if (run.notRun) text = 'it did not run';
+  else if (run.ok === false) text = 'failed runs are not sent to GitHub';
   else if (run.trigger === 'manual') text = 'test runs are not sent to GitHub';
   else if (!task.github) text = 'GitHub is off for this task';
   return say('none', 'unverified', `Not verified: ${text}`, run.branch && 'Send to GitHub', send);
@@ -600,7 +611,7 @@ function summary() {
 
 function summaryText() {
   const since = Date.now() - 24 * HOUR;
-  const runs = tasks.flatMap(task => task.history || []).filter(run => new Date(run.startedAt) > since);
+  const runs = tasks.flatMap(task => task.history || []).filter(run => !run.notRun && new Date(run.startedAt) > since);
   const finished = runs.filter(run => run.ok).length;
   const failed = runs.length - finished;
   const running = tasks.filter(task => task.status === 'running').length;
@@ -661,7 +672,7 @@ function stripRange() {
 }
 
 function stripItems({ from, to, now }) {
-  const past = tasks.flatMap(task => (task.history || []).map(run => ({ task, at: new Date(run.startedAt).getTime(), kind: pastKind(task, run) })));
+  const past = tasks.flatMap(task => (task.history || []).filter(run => !run.notRun).map(run => ({ task, at: new Date(run.startedAt).getTime(), kind: pastKind(task, run) })));
   const running = tasks.filter(task => task.status === 'running' && task.startedAt).map(task => ({ task, at: new Date(task.startedAt).getTime(), kind: 'running' }));
   const planned = Schedule.nextOccurrences(tasks, new Date(now), 2).map(({ task, at }) => ({ task, at: at.getTime(), kind: 'planned' }));
   const retries = tasks.filter(task => task.enabled && task.nextRetryAt).map(task => ({ task, at: new Date(task.nextRetryAt).getTime(), kind: 'planned' }));
@@ -838,6 +849,7 @@ function renderAgenda() {
 function pastRuns(day) {
   const key = Schedule.dateKey(day);
   return tasks.flatMap(task => (task.history || [])
+    .filter(run => !run.notRun)
     .map(run => ({ task, run, at: new Date(run.startedAt) }))
     .filter(item => Schedule.dateKey(item.at) === key))
     .sort((a, b) => a.at - b.at);
@@ -1014,7 +1026,9 @@ function runSections(task) {
 function runResult(run) {
   if (!run.finishedAt && !run.interrupted && run.ok !== false) return { tone: 'busy', icon: 'running', text: `Running since ${whenText(run.startedAt)}` };
   if (run.ok) return { tone: 'neutral', icon: 'check', text: `Finished ${whenText(run.finishedAt)}` };
-  return { tone: 'bad', icon: 'cross', text: `${run.interrupted ? 'Interrupted' : 'Failed'} ${whenText(run.finishedAt || run.startedAt)}${run.error ? `: ${sentence(run.error)}` : ''}` };
+  if (run.notRun) return { tone: 'none', icon: 'planned', text: `Did not run ${whenText(run.finishedAt)}` };
+  const reason = run.error || (run.interrupted && howItEnded(run));
+  return { tone: 'bad', icon: 'cross', text: `${run.interrupted ? 'Interrupted' : 'Failed'} ${whenText(run.finishedAt || run.lastSeen || run.startedAt)}${reason ? `: ${sentence(reason)}` : ''}` };
 }
 
 function earlierRun(task, run) {
@@ -1193,6 +1207,7 @@ function taskFromForm(base) {
     days,
     runDate: days.length ? null : $('runDate').value,
     repeat: $('repeat').checked,
+    stayAwake: $('stayAwake').checked,
     isolation: $('isolation').value,
     branch: branches ? $('branch').value.trim() : '',
     context: $('context').checked,
@@ -1248,7 +1263,7 @@ async function closeEditor() {
   $('editorDialog').close();
 }
 
-const NEW_TASK = { name: '', projectDir: '', context: true, github: true };
+const NEW_TASK = { name: '', projectDir: '', context: true, github: true, stayAwake: true };
 
 function clearForm() {
   fillForm({ ...NEW_TASK, prompt: meta.defaultPrompt });
@@ -1275,6 +1290,7 @@ function fillForm(task) {
   // A task from an older version has none of these, and that means off.
   $('context').checked = task.context === true;
   $('github').checked = task.github === true;
+  $('stayAwake').checked = task.stayAwake === true;
   formSession = task.session || null;
   setTool(task.tool || 'claude', task.model, task.effort, task.permissions, task.usageLimit);
   setIsolation(task.isolation || 'worktree');
@@ -1604,8 +1620,25 @@ async function postSimple(url) {
 
 // ---- loading
 
+const AWAKE_STATES = {
+  holding: 'Keeping the computer awake.',
+  waiting: 'The computer will be kept awake from 12 hours before the next start.',
+  battery: 'On battery, so the computer is not being kept awake.',
+  off: 'The helper that keeps the computer awake is not running.'
+};
+
+// The helper needs a moment to start, so it is called missing only after a second look.
+async function loadAwake(sure = false) {
+  let state;
+  try { ({ state } = await api('GET', '/api/awake')); } catch { /* say nothing rather than something old */ }
+  if (state === 'off' && !sure) return void setTimeout(() => loadAwake(true), 5000);
+  $('awakeState').hidden = !AWAKE_STATES[state];
+  $('awakeState').textContent = AWAKE_STATES[state] || '';
+}
+
 let tasksRequest = 0;
 async function loadTasks() {
+  loadAwake();
   const number = ++tasksRequest;
   let answer, error = '';
   try { answer = await api('GET', '/api/tasks'); } catch (e) { error = e.message; }

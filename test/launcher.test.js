@@ -76,7 +76,7 @@ test('a second server refuses a data folder that is in use', async t => {
   const data = fs.mkdtempSync(path.join(os.tmpdir(), 'one-server-'));
   t.after(() => fs.rmSync(data, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
   const start = port => {
-    const child = spawn(process.execPath, [path.join(__dirname, '..', 'app.js')], { env: { ...process.env, CLAUDE_SCHEDULER_PORT: String(port), CLAUDE_SCHEDULER_DATA: data }, windowsHide: true });
+    const child = spawn(process.execPath, [path.join(__dirname, '..', 'app.js')], { env: { ...process.env, CLAUDE_SCHEDULER_PORT: String(port), CLAUDE_SCHEDULER_DATA: data, CLAUDE_SCHEDULER_STARTUP: data }, windowsHide: true });
     t.after(() => child.kill());
     let output = '';
     for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { output += chunk; child.emit('said', output); });

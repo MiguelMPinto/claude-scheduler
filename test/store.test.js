@@ -4,8 +4,23 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
-const { acquireLock } = require('../store');
+const { acquireLock, createStore } = require('../store');
 const { sandbox } = require('./helpers/sandbox');
+
+// Node 24.13 deletes nothing, without an error, when fs.rmSync gets a path with accents.
+test('files are deleted in folders with accents, so nothing uses fs.rmSync', t => {
+  const dir = path.join(sandbox(t).root, 'configuração');
+  fs.mkdirSync(dir);
+  const store = createStore(dir);
+  store.writeState('x', { status: 'failed' });
+  store.deleteState('x');
+  store.deleteState('x');
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'state')), []);
+  const app = path.join(__dirname, '..');
+  for (const name of fs.readdirSync(app).filter(name => name.endsWith('.js'))) {
+    assert.doesNotMatch(fs.readFileSync(path.join(app, name), 'utf8'), /fs\.rmSync\(/, name);
+  }
+});
 
 test('tasks and state round-trip and leave no temporary files', t => {
   const { store, dataDir } = sandbox(t);
@@ -82,6 +97,33 @@ test('an interrupted run shows its safety retry and enters the history once', t 
   assert.deepEqual(state.history, [{ startedAt: '2026-12-22T05:00:00.000Z', finishedAt: null, ok: false, interrupted: true, trigger: 'schedule', branch: 'auto/x' }]);
   store.writeState('x', state);
   assert.equal(store.readState('x').history.length, 1);
+});
+
+test('an interrupted run keeps its log, the exit code and when it was last seen', t => {
+  const { store, dataDir } = sandbox(t);
+  const startedAt = '2026-12-22T05:00:00.000Z';
+  const seen = '2026-12-22T05:07:00.000Z';
+  store.writeState('x', { status: 'running', startedAt, trigger: 'schedule', logFile: 'a.log', launch: 'L1', history: [] });
+  store.writeAlive('x', startedAt, new Date(seen));
+  fs.writeFileSync(path.join(dataDir, 'state', 'x.exit'), 'L1\r\n1\r\n');
+  const [run] = store.readState('x').history;
+  assert.deepEqual([run.logFile, run.exitCode, run.lastSeen], ['a.log', 1, seen]);
+  store.deleteState('x');
+  assert.deepEqual(fs.readdirSync(path.join(dataDir, 'state')), []);
+});
+
+test('the records of an older run are not used', t => {
+  const { store, dataDir } = sandbox(t);
+  store.writeState('x', { status: 'running', startedAt: '2026-12-23T05:00:00.000Z', launch: 'L2', history: [] });
+  store.writeAlive('x', '2026-12-22T05:00:00.000Z');
+  fs.writeFileSync(path.join(dataDir, 'state', 'x.exit'), 'L1\r\n1\r\n');
+  const read = () => store.readState('x').history[0];
+  assert.deepEqual([read().exitCode, read().lastSeen], [undefined, undefined]);
+  // Damaged records, or a run that was not started by Windows.
+  fs.writeFileSync(path.join(dataDir, 'state', 'x.alive'), 'not json');
+  fs.writeFileSync(path.join(dataDir, 'state', 'x.exit'), 'undefined\r\n');
+  store.writeState('x', { status: 'running', startedAt: '2026-12-23T05:00:00.000Z', history: [] });
+  assert.deepEqual([read().exitCode, read().lastSeen], [undefined, undefined]);
 });
 
 test('sending to GitHub that was cut short is read as failed, and the result stays', async t => {
