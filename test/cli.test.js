@@ -175,6 +175,7 @@ test('keepAwake acOnly releases on battery', () => {
   const script = awakeScript({ pid: 123, acOnly: true });
   assert.match(script, /Get-Process -Id 123 /);
   assert.match(script, /PowerLineStatus -eq 'Offline'/);
+  assert.match(script, /WriteLine/); // says when the power changes
   assert.match(script, /0x80000000/);
   assert.match(script, /0x80000001/);
   // During a run it is asked for on battery too.

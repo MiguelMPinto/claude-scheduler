@@ -651,7 +651,7 @@ test('an old server that lacks the new files leaves a readable message', () => {
 test('every request carries the token', async () => {
   const p = page({ respond: async (method, url) => ({ '/api/meta': { defaultPrompt: '', tools: TOOLS }, '/api/tasks': [] })[url] || { entries: [], readAt: '2026-12-22T00:00:00Z' } });
   await p.run('Promise.all([loadMeta(), loadTasks(), loadSchedule({ refresh: true })])');
-  assert.deepEqual(p.sent.map(x => x.url).sort(), ['/api/meta', '/api/schedule?refresh=1', '/api/tasks']);
+  assert.deepEqual(p.sent.map(x => x.url).sort(), ['/api/awake', '/api/meta', '/api/schedule?refresh=1', '/api/tasks']);
   for (const headers of p.headers) assert.equal(headers['X-Scheduler-Token'], 'token');
 });
 
@@ -1037,4 +1037,19 @@ test('a run that did not run is not called a failure', () => {
   assert.doesNotMatch(p.run('summaryText()'), /failed/);
   const item = task({ status: 'pending', warning: run.warning, nextRetryAt: '2099-01-01T05:00:00' });
   assert.match(text(p.set({ item }).run('statusLine(item)')), /already at 92%\. Starts /);
+});
+
+test('the page warns on battery and on a silent helper', async () => {
+  let state = 'battery';
+  const p = page({ respond: (method, url) => url === '/api/awake' ? { state } : [] });
+  const line = async next => {
+    state = next;
+    await p.run('loadAwake()');
+    return p.$('awakeState').hidden ? '' : p.$('awakeState').textContent;
+  };
+  assert.match(await line('battery'), /battery.*not being kept awake/i);
+  assert.match(await line('off'), /not running/);
+  assert.match(await line('holding'), /^Keeping the computer awake\.$/);
+  assert.match(await line('waiting'), /12 hours before/);
+  assert.equal(await line('none'), '');
 });

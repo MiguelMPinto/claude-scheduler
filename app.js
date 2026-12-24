@@ -11,7 +11,7 @@ const { createScheduler } = require('./scheduler');
 const { inspectRepo } = require('./git');
 const cli = require('./cli');
 const defaultFolders = require('./folders');
-const { startAwake } = require('./awake');
+const { startAwake, startupFolder, awakeStatus } = require('./awake');
 const defaultGithub = require('./github');
 const defaultSessions = require('./sessions');
 
@@ -468,6 +468,8 @@ function createApp({
   app.post('/api/tasks', save(() => null));
   app.put('/api/tasks/:id', save(req => findTask(req.params.id)));
 
+  app.get('/api/awake', json(() => ({ state: awakeStatus(store) })));
+
   app.delete('/api/tasks/:id', json(req => change(async () => {
     const task = findTask(req.params.id);
     return withTaskLock(store, task.id, async () => {
@@ -475,6 +477,7 @@ function createApp({
       store.writeTasks(store.readTasks().filter(item => item.id !== task.id));
       fs.rmSync(store.vbsPath(task.id), { force: true });
       store.deleteState(task.id);
+      wake();
       return { ok: true };
     });
   })));
@@ -659,7 +662,7 @@ async function main() {
   const alone = await acquireLock(path.join(store.dataDir, 'server'));
   let upgraded;
   const ready = new Promise(resolve => { upgraded = resolve; });
-  const wake = () => startAwake(store);
+  const wake = () => startAwake(store, { startupDir: startupFolder(process.env) });
   const app = createApp({ store, scheduler, startRunner: startRunnerProcess(store), ready, startAwake: wake });
   // Upgrade only after getting the port, so two servers never do it at the same time.
   const listener = app.listen(port, '127.0.0.1', () => {

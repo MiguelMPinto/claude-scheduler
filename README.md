@@ -177,7 +177,9 @@ So funciona:
 - com a tampa aberta;
 - sem escolher Suspender nem carregar no botao de energia.
 
-Depois de reiniciar o PC, abre a aplicacao uma vez para o processo voltar a arrancar. Enquanto uma tarefa corre, o runner tambem pede ao Windows para nao suspender.
+Enquanto alguma tarefa o pedir, a aplicacao poe um ficheiro `claude-scheduler-awake-*.vbs` na pasta Arranque do Windows (`shell:startup`), para o processo voltar a arrancar quando inicias sessao, sem abrires a aplicacao. O ficheiro e removido quando nenhuma tarefa precisa. A pagina diz se o PC esta a ser mantido acordado, se esta com bateria ou se o processo nao esta a correr.
+
+Enquanto uma tarefa corre, o runner tambem pede ao Windows para nao suspender.
 
 As tarefas continuam a pedir ao Windows para acordar o PC (precisa dos temporizadores de reativacao ativos, em **Opcoes de energia avancadas → Suspensao**), mas nao contes com isso. Se o PC estiver suspenso ou desligado a hora marcada, a tarefa corre depois, e o atraso fica registado.
 

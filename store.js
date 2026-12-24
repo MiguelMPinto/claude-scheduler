@@ -182,8 +182,10 @@ function createStore(dataDir) {
     readState,
     writeState,
     writeAlive: (id, startedAt, seen = new Date()) => writeJson(aliveFile(id), { startedAt, seen: seen.toISOString() }),
+    writeAwake: value => writeJson(at('awake.json'), value),
+    readAwake: () => readJson(at('awake.json'), {}),
     deleteState: id => [stateFile(id), aliveFile(id), exitFile(id)].forEach(file => fs.rmSync(file, { force: true }))
   };
 }
 
-module.exports = { createStore, acquireLock, defaultWorktreesDir };
+module.exports = { createStore, acquireLock, isLocked, defaultWorktreesDir };

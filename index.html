@@ -27,6 +27,7 @@
   <section class="hero" aria-labelledby="headline">
     <h1 id="headline">Loading your tasks</h1>
     <p id="subline" class="subline"></p>
+    <p id="awakeState" class="hint" role="status" hidden></p>
     <div id="strip" class="strip" aria-hidden="true">
       <div id="stripSky" class="strip-sky"></div>
       <div id="stripMarks" class="strip-marks"></div>
@@ -147,7 +148,7 @@
       </div>
       <div class="field">
         <label class="check"><input id="stayAwake" type="checkbox" aria-describedby="stayAwakeHint"> <span>Keep the computer awake for the 12 hours before a start</span></label>
-        <p class="hint" id="stayAwakeHint">Works only while plugged in, lid open and not put to sleep by hand. It cannot wake a computer that is already asleep.</p>
+        <p class="hint" id="stayAwakeHint">Works only while plugged in, lid open and not put to sleep by hand. It cannot wake a computer that is already asleep. Adds a file to your Startup folder, removed when no task needs it.</p>
       </div>
     </fieldset>
 

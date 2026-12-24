@@ -11,7 +11,7 @@ const {
   takeSnapshot, commitsFromBefore, changedRefs, gitDirOf, unlockIndex
 } = require('./git');
 const { findTool, runCli, endLeftover, keepAwake } = require('./cli');
-const { startAwake } = require('./awake');
+const { startAwake, startupFolder } = require('./awake');
 const { createOutput } = require('./output');
 const { buildContext } = require('./sessions');
 const { publishRun, projectRepo, NOT_SENT } = require('./github');
@@ -539,7 +539,7 @@ async function main(argv) {
   const data = argv.indexOf('--data');
   const store = createStore(data === -1 ? __dirname : path.resolve(argv[data + 1]));
   const scheduler = createScheduler({ vbsPath: store.vbsPath });
-  return runTask(id, { store, scheduler, startAwake: () => startAwake(store), manual: argv.includes('--manual'), watch: argv.includes('--watch'), retry: argv.includes('--retry') || argv.includes('--watch') });
+  return runTask(id, { store, scheduler, startAwake: () => startAwake(store, { startupDir: startupFolder(process.env) }), manual: argv.includes('--manual'), watch: argv.includes('--watch'), retry: argv.includes('--retry') || argv.includes('--watch') });
 }
 
 if (require.main === module) {

@@ -239,7 +239,9 @@ function awakeScript({ pid, acOnly = false }) {
     ...(acOnly ? ['Add-Type -AssemblyName System.Windows.Forms'] : []),
     `while (Get-Process -Id ${pid} -ErrorAction SilentlyContinue) {`,
     ...(acOnly ? [
-      `  $flags = if ([System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus -eq 'Offline') { "0x80000000" } else { "0x80000001" }`
+      "  $offline = [System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus -eq 'Offline'",
+      "  if ($offline -ne $was) { $was = $offline; [Console]::Out.WriteLine($(if ($offline) { 'battery' } else { 'mains' })) }",
+      '  $flags = if ($offline) { "0x80000000" } else { "0x80000001" }'
     ] : ['  $flags = "0x80000001"']),
     '  if ($p::SetThreadExecutionState([uint32]$flags) -eq 0) { exit 1 }',
     '  Start-Sleep -Seconds 20',
@@ -247,11 +249,13 @@ function awakeScript({ pid, acOnly = false }) {
   ].join('\n');
 }
 
-// Asks Windows to stay awake for as long as this process lives or until stop() is called.
-function keepAwake(onError, { acOnly = false } = {}) {
+// Asks Windows to stay awake for as long as this process lives or until stop() is called. With "acOnly",
+// onPower hears whether the computer is on battery.
+function keepAwake(onError, { acOnly = false, onPower } = {}) {
   const script = awakeScript({ pid: process.pid, acOnly });
   let stopped = false;
-  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { windowsHide: true, stdio: 'ignore' });
+  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { windowsHide: true, stdio: ['ignore', onPower ? 'pipe' : 'ignore', 'ignore'] });
+  child.stdout?.on('data', chunk => onPower(String(chunk).trim().endsWith('battery')));
   child.on('error', e => onError(e.message));
   child.on('exit', code => { if (!stopped) onError(`helper stopped with code ${code}`); });
   return () => { stopped = true; child.kill(); };

@@ -13,6 +13,7 @@ logs/
 # Local scheduler state and generated task files
 config.json
 tasks.json
+awake.json
 settings.json
 state/
 prompt.txt

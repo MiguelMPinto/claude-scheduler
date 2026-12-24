@@ -34,7 +34,7 @@ Flow: Task Scheduler -> `wscript //B run-claude-<id>.vbs` (hidden, returns the e
 - **`folders.js`**: read-only folder lists for the picker. Folder names only.
 - **`scheduler.js`**: every Task Scheduler call.
 - **`runner.js`**: one run of one task.
-- **`awake.js`**: detached helper that keeps the computer awake before a start of a task with `stayAwake`.
+- **`awake.js`**: detached helper that keeps the computer awake before a start of a task with `stayAwake`, and its file in the Startup folder.
 - **`app.js`**: HTTP API, migration from older versions.
 - **`index.html`**, **`page.css`**, **`page.js`**, **`picker.js`**: single-page UI, no build step. `tools/make-icon.js` writes `icon.ico`.
 
@@ -66,6 +66,7 @@ Flow: Task Scheduler -> `wscript //B run-claude-<id>.vbs` (hidden, returns the e
 - Run git, gh and version checks through `runProgram`. It also ends what a hanging hook started, and never kills a program that has already ended.
 - Missing `github`, `context` or `stayAwake` in a task means off.
 - Keeping the computer awake never changes power plans, and its failure never affects saving or running a task. `createApp` and `runTask` start nothing unless `startAwake` is passed, so tests cannot.
+- The Startup file exists only while a task needs the helper, and only `syncStartup` writes it, in the folder it is given. Tests pass a temporary one (`CLAUDE_SCHEDULER_STARTUP` for a spawned app), never the real one.
 - Never put the prompt, task name, local paths or log in a commit, branch or pull request.
 - Resume sessions only by forking.
 - One server per data folder (`main` holds a lock). Saving a task sends the `revision` that the form showed, and an older one is refused.

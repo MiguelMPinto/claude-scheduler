@@ -381,6 +381,22 @@ function renderRunClaudeVbs({ nodePath, runnerPath, taskId, dataDir }) {
   ].join('\r\n');
 }
 
+// Starts the helper that keeps the computer awake after a sign-in, from the Startup folder. The paths travel
+// in variables, as in the script above. Whatever fails, nothing is shown.
+function renderAwakeVbs({ nodePath, scriptPath, dataDir, startupDir }) {
+  return [
+    "' Claude Scheduler: keeps the computer awake before a task. The app removes this file when no task needs it.",
+    'On Error Resume Next',
+    'Set shell = CreateObject("WScript.Shell")',
+    'Set env = shell.Environment("PROCESS")',
+    `env("CLAUDE_SCHEDULER_NODE") = ${vbsString(nodePath)}`,
+    `env("CLAUDE_SCHEDULER_AWAKE") = ${vbsString(scriptPath)}`,
+    `env("CLAUDE_SCHEDULER_RUN_DATA") = ${vbsString(dataDir)}`,
+    `env("CLAUDE_SCHEDULER_STARTUP_DIR") = ${vbsString(startupDir)}`,
+    `shell.Run ${vbsString('"%CLAUDE_SCHEDULER_NODE%" "%CLAUDE_SCHEDULER_AWAKE%" --data "%CLAUDE_SCHEDULER_RUN_DATA%" --startup "%CLAUDE_SCHEDULER_STARTUP_DIR%"')}, 0, False`
+  ].join('\r\n');
+}
+
 // Windows Script Host reads UTF-16LE with BOM reliably; UTF-8 breaks paths with accents.
 function encodeVbs(text) {
   return Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]);
@@ -495,6 +511,6 @@ function retryDelayMinutes(attempt) {
 module.exports = {
   TASK_PREFIX, LEGACY_TASK_NAME, SCHEDULER_LIMIT_HOURS, DEFAULT_PROMPT, WEEK_DAYS, TOOLS, SESSION_TOOLS, UUID, PROTECTED_BRANCHES,
   validateTaskInput, projectDirError, branchError, parseRunDate, buildToolArgs, buildInput, agentEnv, withoutRepository,
-  renderRunClaudeVbs, encodeVbs, renderPowerShellTaskScript, renderRetryScript, renderWatchScript, WATCH_MINUTES, psScript, psSingleQuoted,
+  renderRunClaudeVbs, renderAwakeVbs, encodeVbs, renderPowerShellTaskScript, renderRetryScript, renderWatchScript, WATCH_MINUTES, psScript, psSingleQuoted,
   classifyResult, retryDelayMinutes, cut
 };

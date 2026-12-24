@@ -847,7 +847,7 @@ test('a damaged settings file is reported as the problem of every tool', async t
 
 test('a request without the token has no effect, on any route', async t => {
   const s = await server(t);
-  const open = ['/', '/schedule.js', '/page.js', '/picker.js', '/page.css', '/icon.ico', '/favicon.ico', '/api/health', '/api/tasks', '/api/tasks/:id/runs', '/api/tasks/:id/log', '/api/tasks/:id/checks', '/api/schedule'];
+  const open = ['/', '/schedule.js', '/page.js', '/picker.js', '/page.css', '/icon.ico', '/favicon.ico', '/api/health', '/api/tasks', '/api/awake', '/api/tasks/:id/runs', '/api/tasks/:id/log', '/api/tasks/:id/checks', '/api/schedule'];
   const { id } = await create(s);
   withRuns(s, id, { startedAt: RUN, branch: 'auto/b' });
   const before = JSON.stringify([s.store.readTasks(), s.store.readState(id), [...s.windows]]);
@@ -1119,6 +1119,17 @@ test('a project folder that does not answer does not stop the server', async t =
   const reply = await s.request('PUT', `/api/tasks/${task.id}`, { projectDir: 'C:\\dead' });
   assert.match(reply.error, /took too long to answer/);
   assert.ok(!sync.mock.calls.some(call => String(call.arguments[0]).includes('dead')));
+});
+
+test('deleting a task tells the helper, and the page can ask what it does', async t => {
+  let starts = 0;
+  const s = await server(t, { startAwake: () => { starts++; } });
+  const { task } = await s.request('POST', '/api/tasks', s.input({ stayAwake: true }));
+  assert.equal((await s.request('GET', '/api/awake')).json.state, 'off');
+  starts = 0;
+  await s.request('DELETE', `/api/tasks/${task.id}`);
+  assert.equal(starts, 1);
+  assert.equal((await s.request('GET', '/api/awake')).json.state, 'none');
 });
 
 test('saving starts the helper; a task without stayAwake means off', async t => {

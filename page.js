@@ -1620,8 +1620,23 @@ async function postSimple(url) {
 
 // ---- loading
 
+const AWAKE_STATES = {
+  holding: 'Keeping the computer awake.',
+  waiting: 'The computer will be kept awake from 12 hours before the next start.',
+  battery: 'On battery, so the computer is not being kept awake.',
+  off: 'The helper that keeps the computer awake is not running.'
+};
+
+async function loadAwake() {
+  let state;
+  try { ({ state } = await api('GET', '/api/awake')); } catch { /* say nothing rather than something old */ }
+  $('awakeState').hidden = !AWAKE_STATES[state];
+  $('awakeState').textContent = AWAKE_STATES[state] || '';
+}
+
 let tasksRequest = 0;
 async function loadTasks() {
+  loadAwake();
   const number = ++tasksRequest;
   let answer, error = '';
   try { answer = await api('GET', '/api/tasks'); } catch (e) { error = e.message; }
